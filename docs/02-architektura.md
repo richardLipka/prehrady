@@ -1,0 +1,211 @@
+# Architektura a datové struktury
+
+## Princip: nikdy nepracovat s celou ČR
+
+Celostátní DMR 5G má desítky miliard buněk, celostátní RÚIAN miliony polygonů. Aplikace proto
+stahuje **jen okolí řešené hráze**, a to po pevných dlaždicích, které lze cachovat:
+
+| vrstva | kde je | jak se načítá | velikost v paměti |
+|---|---|---|---|
+| DMR 2/5/10 m | ČÚZK ImageServer (CORS) | dlaždice 1000×1000 px zarovnané na mřížku EPSG:5514, `exportImage?format=bsq` (Float32 + bitová maska) | 4 MB / dlaždici v paměti (LRU); na disku Cache API komprimovaně ~0,75 MB, strop 300 MB (viz níže) |
+| budovy, obce, části obcí, toky, hráze | ČÚZK RÚIAN / ZABAGED REST (CORS) | `query` podle obálky zátopy, GeoJSON, stránkování po 2000 | jen zasažená oblast |
+| rozvodnice povodí (ČHMÚ) | `public/data/povodi/<tx>_<ty>.json` | dlaždice 20 × 20 km (EPSG:32633), zjednodušeno DP 15 m, celkem 27 MB / 273 souborů; načte se 1 dlaždice | ~100 kB |
+| vodoměrné stanice | `public/data/stanice.json` | celé (830 stanic, Qa, M-denní průtoky) | 250 kB |
+| denní průtoky | `public/data/prutoky/<stanice>.json` | jen vybraná analogová stanice (1991–2025) | ~100 kB |
+| existující nádrže | `public/data/nadrze.json` | celé (141 nádrží) | 60 kB |
+
+## Výpočetní mřížka
+
+`Grid` (src/core/grid.js) – pravidelná mřížka v **EPSG:5514 (S-JTSK / Křovák)**: nativní CRS dat
+ČÚZK, metrický → plocha buňky je přesně `res²` (Web Mercator by měl na 50° š. zkreslení plochy ~2,4×).
+Zobrazení do mapy se převzorkuje (src/web/overlay.js, kontrolní body po 16 px + bilineární
+interpolace transformace).
+
+Paměť pro výpočet zátopy (N buněk oblasti):
+
+| pole | typ | B/buňku |
+|---|---|---|
+| výšky | Float32Array | 4 |
+| úroveň napojení L | Float32Array | 4 |
+| stav (nenavštíveno / hráz) | Uint8Array | 1 |
+| pořadí zpracování | Int32Array (jen zatopené buňky) | ≤ 4 |
+
+Limit 16 M buněk (≈ 150 MB) = 20 × 20 km při 5 m. Priority-flood ale navštíví jen buňky pod
+korunou, takže i velká oblast se spočte za desetiny sekundy; oblast se **zvětšuje adaptivně**
+jen ve směru, kde se zátopa dotkla okraje, a při překročení limitu se zhrubne rozlišení
+(2 → 5 → 10 → 20 m).
+
+Prioritní fronta: binární halda nad typovanými poli (`Float64Array` klíčů, `Int32Array`
+hodnot) s FIFO pro shodné klíče → deterministické šíření po plochých vodních hladinách v DMR.
+
+2D model: `h` (Float32Array N), `qx` ((W+1)·H), `qy` (W·(H+1)), `hmax`, `arrival` → ~24 B/buňku;
+6 M buněk ≈ 150 MB. Počítá se jen v obálce mokrých buněk.
+
+## Struktura projektu
+
+```
+prehrady/
+├─ index.html                 webová aplikace (Vite)
+├─ vite.config.js             dev server + proxy /chmi → opendata.chmi.cz (ČHMÚ nemá CORS)
+├─ src/
+│  ├─ core/                   čisté výpočty bez DOM – běží v prohlížeči, workeru i v Node
+│  │  ├─ grid.js              rastrová mřížka EPSG:5514
+│  │  ├─ crs.js               proj4: WGS84 ↔ S-JTSK
+│  │  ├─ heap.js              min-halda nad typovanými poli
+│  │  ├─ rasterize.js         supercover rasterizace osy hráze, scanline vyplnění polygonů
+│  │  ├─ reservoir.js         ★ zátopa (minimax priority-flood), čára H–A–V, přeliv, geometrie hráze
+│  │  ├─ autoReservoir.js     adaptivní zvětšování oblasti a volba rozlišení
+│  │  ├─ impacts.js           zasažené budovy, obyvatelé, plocha v obcích
+│  │  ├─ inflow.js            analogová stanice, MZP, simulace plnění
+│  │  ├─ breach.js            Froehlich 2008, regresní Qmax, hydrogram průlomu (Fread)
+│  │  ├─ inertial.js          2D local-inertial model (LISFLOOD-FP)
+│  │  ├─ damBreak.js          sestavení 2D úlohy: nádrž + hráz + průlom
+│  │  ├─ damProfile.js        profil terénu pod osou hráze, kontrola tvaru (lomy, zavázání)
+│  │  ├─ riverNet.js          říční síť: úsek pod hrází, povodí proti proudu, strom přítoků
+│  │  ├─ shoreline.js         zpřesnění okraje zátopy na DMR 5G 2 m, břehová čára (marching squares)
+│  │  ├─ bathymetry.js        syntetické dno nádrže (vzdálenosti, kalibrace na objem)
+│  │  ├─ existingDam.js       existující nádrž: hráz a hladina ze ZABAGED, dno, zátopa
+│  │  └─ damFromWater.js      osa hráze rybníka z vodní plochy a DMR (když v ZABAGED chybí)
+│  ├─ data/
+│  │  ├─ demProvider.js       dlaždicový DMR z ČÚZK ImageServeru, opakování stahování
+│  │  ├─ staticVector.js      předpřipravené vektory ZABAGED nádrží, záloha na živý dotaz
+│  │  ├─ tileCache.js         komprimovaná mezipaměť dlaždic DMR (Cache API, strop, LRU)
+│  │  ├─ cuzkVector.js        RÚIAN/ZABAGED dotazy podle obálky
+│  │  ├─ hydro.js             povodí, stanice, denní průtoky (předpřipravená data)
+│  │  └─ riverData.js         načítání sítě toků DIBAVOD (topologie + dlaždice geometrie)
+│  └─ web/
+│     ├─ main.js              mapa (Leaflet), kreslení hráze, panely
+│     ├─ worker.js            výpočty mimo hlavní vlákno
+│     ├─ overlay.js           převzorkování rastru 5514 → mapa, barevné škály
+│     ├─ view3d.js           3D pohled (three.js, načítá se až na vyžádání)
+│     ├─ charts.js            SVG grafy (H–A–V, výtok, histogram plnění)
+│     └─ style.css
+├─ public/data/               předpřipravená celostátní data (malá, servírovaná webem)
+├─ data/raw/                  stažená zdrojová data (DIBAVOD, ČHMÚ gpkg) – mimo git
+├─ data/cache/                cache DMR dlaždic pro skripty v Node – mimo git
+├─ tools/
+│  ├─ download_data.sh        stažení zdrojových dat
+│  ├─ prepare_data.py         raw → public/data (nádrže, stanice, povodí, denní průtoky)
+│  ├─ analyze.mjs             analýza lokality z příkazové řádky (stejné jádro)
+│  ├─ validate-reservoirs.mjs validace zátopy na existujících nádržích (DIBAVOD A05)
+│  ├─ existing-dams.mjs     validace syntetického dna existujících nádrží
+│  └─ nodeFetch.mjs           diskově cachovaný fetch pro Node
+├─ test/                      node:test – analytické údolí, zachování hmoty, průlom, plnění
+└─ docs/                      rešerše, architektura
+```
+
+## Říční síť v prohlížeči
+
+`public/data/toky/` (z DIBAVOD A02/A01/A07, `python tools/prepare_data.py toky`):
+
+| soubor | obsah | velikost |
+|---|---|---|
+| `sit.bin` | po úsecích typovaná pole: `next` (index po proudu), `tok`, délka, vlastní plocha povodí, střed (5514) | 6 MB |
+| `toky.json` | 118 tis. toků: TOK_ID, název, recipient | 2,7 MB |
+| `<tx>_<ty>.json` | geometrie úseků v dlaždicích 10 × 10 km (Douglas–Peucker 5 m, delta-kódované celé metry) | 884 dlaždic, celkem 17 MB |
+
+Topologie celé ČR se načte jednou (~40 ms na odvození ploch povodí a Strahlerova řádu
+Kahnovým algoritmem). Geometrie se stahuje jen pro dlaždice úseků v povodí; u velkých povodí
+se kreslí jen toky od takového Strahlerova řádu, aby v mapě bylo nejvýš 40 000 úseků
+(canvas renderer).
+
+## 3D pohled
+
+Tlačítko „3D“ v mapě vezme aktuální výřez (nejvýš 30 × 30 km) a rozlišení DMR zvolí tak,
+aby síť měla nejvýš ~700 × 700 vrcholů (2–40 m). Podklad (ZTM nebo ortofoto) se stáhne
+z ArcGIS `MapServer/export` ČÚZK **přímo v S-JTSK** se stejnou obálkou jako mřížka DMR,
+takže textura sedí bez přepočtu. Převýšení je jen měřítko osy z celé scény – posuvník
+nic nepřepočítává. Voda je samostatná průsvitná plocha: nádrž při zvolené hladině (z 2 m
+mřížky, je-li spočtena), během simulace aktuální snímek vlny; obnovuje se se snímky.
+U existující nádrže se do terénu vloží syntetické dno. Přítoky a hráz se kreslí nad terén.
+three.js (~140 kB gzip) se načítá dynamickým importem až při prvním otevření.
+
+**Přehrávání vlny.** Hlavní vlákno ukládá každý snímek simulace řídce (indexy mokrých buněk
++ hloubka v cm jako Uint16; Pastviny 1 h po 30 s = 121 snímků, 3,2 MB; strop 400 MB, pak se
+ředí). Interval snímků se volí tak, aby jich na celou simulaci bylo ~240 (min. 30 s).
+Jeden přehrávač (▶/⏸, mezerník, časová osa, rychlost 1–30 min/s, smyčka) řídí 2D mapu
+(zobrazení „přehrávání v čase“) i 3D pohled; mezi snímky lineárně interpoluje hloubky.
+Ve 2D se převzorkování mřížky 5514 do pixelů mapy spočte jednou (`gridPixelMap`) a každý
+krok jen přebarví `<canvas>` vrstvy (`CanvasOverlay`, bez kódování PNG) – ~30 ms na snímek
+(1400 px). Sonda a připnuté body ukazují hloubku v čase přehrávače. Vodní plocha má pevnou topologii (vrcholy terénní sítě), při
+každém kroku se přepíší jen výšky a barvy vrcholů → ~4 ms na snímek u 250 tis. vrcholů.
+
+## Strana nádrže
+
+Volba „automaticky“: nejdřív **směr toku ze sítě DIBAVOD** – úsek, který osa hráze kříží,
+se zorientuje podle napojení na následující úsek (`UTOKJN_ID`), u posledního úseku před
+hranicí podle přítoků; nádrž je na straně bodu ~60 m proti proudu od křížení
+(`flowAcross` v `riverNet.js`). Když osa žádný tok nekříží, rozhodne terén: na straně pod
+hrází voda při hladině paty + 3 m „uteče“ níž; při nerozhodném výsledku (velmi plochá
+řeka, chybějící DMR za hranicí – např. Labe u Hřenska) výše položený terén 100–400 m od paty.
+
+## Sonda hloubky
+
+Ovládací prvek „Sonda“ v mapě ukazuje pod kurzorem hloubku a kóty dna/hladiny nádrže
+(z jemné 2 m mřížky, je-li načtena, jinak 5 m) a po spuštění simulace i aktuální a maximální
+hloubku vlny, hladinu a čas příchodu. Režim „Připínat body“ ukládá body s popiskem, který se
+aktualizuje při změně hladiny i s každým snímkem simulace; kliknutím na bod se smaže.
+
+## Osa hráze bez ZABAGED (rybníky)
+
+53 ze 141 nádrží A05 (hlavně rybníky) nemá linii ve vrstvě ZABAGED „Přehradní hráz, jez“
+a jiná vrstva hrází v ZABAGED není. `damFromWater.js` ji odvodí: vybere polygon vodní plochy
+(shoda jména, jinak největší u bodu A05), navzorkuje obvod po 5 m, změří hladinu (medián DMR
+10–20 m uvnitř) a nejnižší terén 25–90 m vně. Úseky břehu, kde je venku terén pod hladinou
+(≥ 20 m, pokles ≥ 0,8 m), jsou hráze; osa je jeden oblouk obvodu, který je pokryje všechny,
+posunutý na korunu (nejvyšší DMR 0–30 m vně). Výsledek nese upozornění, ať uživatel osu
+zkontroluje. Ověření: `node tools/check-ponds.mjs`.
+
+## Mezipaměť DMR na disku
+
+`tileCache.js`: výšky se zaokrouhlí na cm, zakódují jako odchylka od gradientové predikce
+(levý + horní − levý horní soused, zigzag varint) a zkomprimují `CompressionStream('deflate-raw')`.
+Dlaždice 4,1 MB → ~0,75 MB (5,5×, měřeno na 12 dlaždicích), chyba ≤ 5 mm, dekódování ~60 ms.
+Každý záznam nese v hlavičkách čas použití a velikost; po zápisu se nejdéle nepoužité
+záznamy mažou pod strop 300 MB (Web Locks serializují úklid mezi hlavním vláknem
+a workerem). Stará cache `dem-tiles-v1` (nekomprimovaná) se při prvním spuštění smaže.
+Velikost a tlačítko „vymazat“ jsou v patičce panelu. Stahování z ČÚZK se při chybě 5xx/429
+nebo výpadku spojení opakuje (0,5 / 1,5 / 4,5 s).
+
+## Nová hráz = úplný reset
+
+Nakreslení hráze, výběr existující nádrže, nový výpočet zátopy i „Smazat“ volají `resetAll()`:
+zahodí výsledky a vrstvy mapy, vyprázdní panely, zastaví a smaže simulaci i její záznam,
+zavře 3D, smaže sondy a legendu a pošle workeru `clear` (zahodí nádrž, simulaci
+a syntetické dno). Každý běh má číslo `S.runId`: posílá se s požadavky workeru, worker ho
+vrací ve všech odpovědích a hlavní vlákno zprávy jiných běhů zahodí. Výpočet předchozího
+běhu ve workeru se přeruší při nejbližším hlášení stavu. Asynchronní úlohy v hlavním
+vlákně (plnění, přítoky, stanice, dopady) po každém `await` kontrolují, že běh trvá.
+Tlačítka proto zůstávají aktivní i během výpočtu – lze kdykoli přejít na jinou hráz.
+
+## Simulace protržení – řízení
+
+Worker drží stav řešiče (`sim`) a počítá po dávkách ~100 ms; mezi nimi zpracuje zprávy
+`stop` (pozastavit – stav zůstává, lze `resume`), `reset` (zahodit vodu a vrátit zobrazení
+nádrže) i nový výpočet. Zastavení tak reaguje do ~0,3 s i při jemné mřížce.
+
+## Tok výpočtu
+
+1. Uživatel nakreslí osu hráze (WGS84) → převod do 5514.
+2. Worker: `computeReservoirAuto` – obálka hráze + okraj → dlaždice DMR → priority-flood →
+   při dotyku okraje zvětšit → výsledek (výšky, úrovně, pořadí, H–A–V, přeliv, geometrie hráze).
+3. Hlavní vlákno: posuvník hladiny = průchod pořadím do `L ≤ h` (bez přepočtu), vykreslení.
+4. Dopady: obálka zátopy → RÚIAN budovy + obce → vzorkování hloubek ve footprintu.
+5. Plnění: povodí ČHMÚ v bodě paty → plocha → analogové stanice → denní řada → simulace;
+   paralelně síť DIBAVOD → úsek pod hrází → přítoky, stanice v povodí → mapa a strom toků.
+6. Protržení: worker sestaví 2D úlohu na hrubší mřížce (10–40 m) pro nádrž + údolí pod hrází,
+   posílá snímky hloubek; na konci max. hloubky a časy příchodu → dopady stejně jako v bodě 4.
+
+## Další kroky (návrh)
+
+- **WebGPU** port `inertial.js` (compute shader, stejná schémata) – 50–100× rychlejší, umožní 5 m
+  rozlišení pro desítky km údolí.
+- Plné SWE (HLLC + hydrostatická rekonstrukce) pro blízké okolí průlomu; srovnání s inertial.
+- Drsnost (Manning n) z využití území ZABAGED (les 0,10, louka 0,035, zástavba 0,08…).
+- Batymetrie koryta: zahloubení koryta podle šířky toku ZABAGED a Qa (režimové vztahy).
+- Čáry objemů z manipulačních řádů (kde je správce poskytne) místo syntetického dna;
+  porovnání tvaru dna s GLOBathy; malé nádrže a rybníky z polygonů A05 (`OBJEM`, `HLOUBKA`).
+- Kaskády nádrží: protržení horní nádrže a průchod vlny dolní nádrží (síť DIBAVOD dává pořadí).
+- Seznam kandidátních profilů z Generelu LAPV (ruční digitalizace PDF) a automatické hledání
+  profilů (maximalizace V/objem hráze, à la Stocks et al. 2021).
+- Sdílení scénáře v URL, export GeoTIFF/GeoPackage; animace vlny ve 3D s časovou osou.

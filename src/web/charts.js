@@ -1,0 +1,199 @@
+// Jednoduché SVG grafy bez závislostí.
+
+const NS = 'http://www.w3.org/2000/svg';
+const el = (tag, attrs = {}, text) => {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+};
+
+function niceTicks(min, max, n = 5) {
+  const span = max - min || 1;
+  const step0 = span / n, mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= step0);
+  const out = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(+v.toFixed(10));
+  return out;
+}
+
+/**
+ * Čárový graf s jednou nebo dvěma osami Y.
+ * @param {HTMLElement} host
+ * @param {object} o
+ * @param {number[]} o.x
+ * @param {{y:number[], color:string, label:string, axis?:'left'|'right'}[]} o.series
+ * @param {string} o.xLabel
+ * @param {number} [o.marker] svislá značka na hodnotě x
+ * @param {boolean} [o.swap] prohodit osy (x svisle) – pro čáru H–A–V
+ */
+export function lineChart(host, o) {
+  host.innerHTML = '';
+  const W = host.clientWidth || 320, H = o.height ?? 190;
+  const m = { l: 46, r: o.series.some((s) => s.axis === 'right') ? 46 : 10, t: 10, b: 34 };
+  const svg = el('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: 'chart' });
+  const xs = o.x;
+  const xmin = Math.min(...xs), xmax = Math.max(...xs);
+  const sx = (v) => m.l + (v - xmin) / (xmax - xmin || 1) * (W - m.l - m.r);
+  const axes = {};
+  for (const side of ['left', 'right']) {
+    const ss = o.series.filter((s) => (s.axis ?? 'left') === side);
+    if (!ss.length) continue;
+    const all = ss.flatMap((s) => s.y.filter((v) => v != null && isFinite(v)));
+    const ymin = Math.min(0, ...all), ymax = Math.max(...all) || 1;
+    axes[side] = { ymin, ymax, sy: (v) => H - m.b - (v - ymin) / (ymax - ymin || 1) * (H - m.t - m.b), color: ss[0].color, label: ss.map((s) => s.label).join(', ') };
+  }
+  const grid = el('g', { class: 'grid' });
+  for (const v of niceTicks(xmin, xmax, 5)) {
+    grid.append(el('line', { x1: sx(v), x2: sx(v), y1: m.t, y2: H - m.b }));
+    grid.append(el('text', { x: sx(v), y: H - m.b + 13, 'text-anchor': 'middle' }, o.xFmt ? o.xFmt(v) : v));
+  }
+  for (const [side, a] of Object.entries(axes)) {
+    for (const v of niceTicks(a.ymin, a.ymax, 4)) {
+      if (side === 'left') grid.append(el('line', { x1: m.l, x2: W - m.r, y1: a.sy(v), y2: a.sy(v) }));
+      grid.append(el('text', { x: side === 'left' ? m.l - 4 : W - m.r + 4, y: a.sy(v) + 3, 'text-anchor': side === 'left' ? 'end' : 'start', fill: a.color }, (o.yFmt ?? String)(v)));
+    }
+  }
+  svg.append(grid);
+  svg.append(el('text', { x: (m.l + W - m.r) / 2, y: H - 4, 'text-anchor': 'middle', class: 'axis-label' }, o.xLabel));
+  for (const s of o.series) {
+    const a = axes[s.axis ?? 'left'];
+    let d = '';
+    s.y.forEach((v, i) => { if (v == null || !isFinite(v)) return; d += `${d ? 'L' : 'M'}${sx(xs[i]).toFixed(1)},${a.sy(v).toFixed(1)}`; });
+    svg.append(el('path', { d, stroke: s.color, fill: 'none', 'stroke-width': 2 }));
+  }
+  if (o.marker != null) svg.append(el('line', { x1: sx(o.marker), x2: sx(o.marker), y1: m.t, y2: H - m.b, class: 'marker' }));
+  host.append(svg);
+  const leg = document.createElement('div');
+  leg.className = 'legend';
+  leg.innerHTML = o.series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join('');
+  host.append(leg);
+}
+
+/**
+ * Podélný profil terénu pod osou hráze s tělesem hráze.
+ * @param {HTMLElement} host
+ * @param {{s:number,z:number}[]} prof
+ * @param {object} an výsledek analyzeDamProfile
+ * @param {object} [o]
+ * @param {number} [o.sFixed] staničení posledního pevného vrcholu (dál je rozkreslený úsek)
+ * @param {number} [o.freeboard]
+ * @param {(i:number|null)=>void} [o.onHover] index bodu profilu pod kurzorem
+ */
+export function profileChart(host, prof, an, o = {}) {
+  host.innerHTML = '';
+  const W = host.clientWidth || 320, H = o.height ?? 200;
+  const m = { l: 46, r: 10, t: 14, b: 30 };
+  const svg = el('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: 'chart profile' });
+  const S = prof[prof.length - 1].s || 1;
+  const zs = prof.map((p) => p.z).filter(isFinite);
+  const crest = an.crestLevel;
+  let zlo = Math.min(...zs), zhi = Math.max(Math.max(...zs), crest);
+  const pad = (zhi - zlo) * 0.08 || 2;
+  zlo -= pad; zhi += pad;
+  const sx = (s) => m.l + s / S * (W - m.l - m.r);
+  const sy = (z) => H - m.b - (z - zlo) / (zhi - zlo) * (H - m.t - m.b);
+  const g = el('g', { class: 'grid' });
+  for (const v of niceTicks(0, S, 5)) {
+    g.append(el('line', { x1: sx(v), x2: sx(v), y1: m.t, y2: H - m.b }));
+    g.append(el('text', { x: sx(v), y: H - m.b + 13, 'text-anchor': 'middle' }, v));
+  }
+  for (const v of niceTicks(zlo, zhi, 4)) {
+    g.append(el('line', { x1: m.l, x2: W - m.r, y1: sy(v), y2: sy(v) }));
+    g.append(el('text', { x: m.l - 4, y: sy(v) + 3, 'text-anchor': 'end' }, v));
+  }
+  svg.append(g);
+  svg.append(el('text', { x: (m.l + W - m.r) / 2, y: H - 4, 'text-anchor': 'middle', class: 'axis-label' }, 'staničení po ose hráze [m] · výška [m n. m.]'));
+
+  // těleso hráze: mezi terénem a korunou
+  for (const b of an.bodies) {
+    let d = `M${sx(prof[b.i0].s)},${sy(crest)}`;
+    for (let i = b.i0; i <= b.i1; i++) d += `L${sx(prof[i].s).toFixed(1)},${sy(prof[i].z).toFixed(1)}`;
+    d += `L${sx(prof[b.i1].s)},${sy(crest)}Z`;
+    svg.append(el('path', { d, class: 'dam-body' }));
+  }
+  // terén
+  let dT = '', dL = '';
+  prof.forEach((p, i) => {
+    if (!isFinite(p.z)) return;
+    const c = `${sx(p.s).toFixed(1)},${sy(p.z).toFixed(1)}`;
+    dL += `${dL ? 'L' : 'M'}${c}`;
+    dT += `${dT ? 'L' : `M${sx(p.s).toFixed(1)},${H - m.b}L`}${c}`;
+  });
+  const lastOk = [...prof].reverse().find((p) => isFinite(p.z));
+  dT += `L${sx(lastOk.s).toFixed(1)},${H - m.b}Z`;
+  svg.append(el('path', { d: dT, class: 'terrain' }));
+  svg.append(el('path', { d: dL, class: 'terrain-line' }));
+  // rozkreslený (dočasný) úsek
+  if (o.sFixed != null && o.sFixed < S) svg.append(el('rect', { x: sx(o.sFixed), y: m.t, width: sx(S) - sx(o.sFixed), height: H - m.t - m.b, class: 'pending' }));
+  // max. hladina a koruna
+  if (o.freeboard) {
+    svg.append(el('line', { x1: m.l, x2: W - m.r, y1: sy(crest - o.freeboard), y2: sy(crest - o.freeboard), class: 'wl' }));
+  }
+  svg.append(el('line', { x1: m.l, x2: W - m.r, y1: sy(crest), y2: sy(crest), class: 'crest' }));
+  svg.append(el('text', { x: W - m.r - 2, y: sy(crest) - 3, 'text-anchor': 'end', class: 'lbl crest-lbl' }, `koruna ${crest.toFixed(1)}`));
+  // pata
+  svg.append(el('circle', { cx: sx(an.sFoot), cy: sy(an.zFoot), r: 3, class: 'foot' }));
+  // lomy
+  let lastX = -1e9, row = 0;
+  for (const v of an.vertices.slice(1, -1)) {
+    const x = sx(v.s);
+    row = x - lastX < 70 ? (row + 1) % 3 : 0; // blízké popisky odstupňujeme pod sebe
+    lastX = x;
+    svg.append(el('line', { x1: x, x2: x, y1: m.t, y2: H - m.b, class: 'vertex' }));
+    svg.append(el('text', { x: x + 2, y: m.t + 8 + row * 11, class: 'lbl' }, `lom ${v.i}${v.angle >= 1 ? ` · ${v.angle.toFixed(0)}°` : ''}`));
+  }
+  // konce pod korunou
+  const ends = [prof.find((p) => isFinite(p.z)), lastOk];
+  for (const p of ends) if (p.z < crest) svg.append(el('circle', { cx: sx(p.s), cy: sy(p.z), r: 5, class: 'end-bad' }));
+
+  // najetí myší
+  const hv = el('line', { y1: m.t, y2: H - m.b, class: 'hover', visibility: 'hidden' });
+  const ht = el('text', { y: m.t + 20, class: 'lbl hover-lbl', visibility: 'hidden' });
+  svg.append(hv, ht);
+  svg.addEventListener('mousemove', (e) => {
+    const r = svg.getBoundingClientRect();
+    const s = (e.clientX - r.left - m.l) / (W - m.l - m.r) * S;
+    if (s < 0 || s > S) { hide(); return; }
+    let i = 0;
+    while (i + 1 < prof.length && prof[i + 1].s < s) i++;
+    const p = prof[i];
+    const x = sx(p.s);
+    hv.setAttribute('x1', x); hv.setAttribute('x2', x); hv.setAttribute('visibility', 'visible');
+    ht.setAttribute('x', x + (x > W / 2 ? -4 : 4)); ht.setAttribute('text-anchor', x > W / 2 ? 'end' : 'start');
+    ht.setAttribute('visibility', 'visible');
+    ht.textContent = isFinite(p.z) ? `${p.s.toFixed(0)} m · terén ${p.z.toFixed(1)} · hráz ${Math.max(0, crest - p.z).toFixed(1)} m` : 'bez dat';
+    o.onHover?.(i);
+  });
+  const hide = () => { hv.setAttribute('visibility', 'hidden'); ht.setAttribute('visibility', 'hidden'); o.onHover?.(null); };
+  svg.addEventListener('mouseleave', hide);
+  host.append(svg);
+  const leg = document.createElement('div');
+  leg.className = 'legend';
+  leg.innerHTML = `<span><i style="background:#b08d5b"></i>terén (DMR)</span><span><i style="background:#7d8597"></i>těleso hráze</span><span><i style="background:#c4312b"></i>koruna</span>${o.freeboard ? '<span><i style="background:#2a6fdb"></i>max. hladina</span>' : ''}`;
+  host.append(leg);
+}
+
+/** Histogram (sloupce). */
+export function histogram(host, values, { bins = 12, xLabel = '', color = '#2a6fdb' } = {}) {
+  host.innerHTML = '';
+  if (!values.length) return;
+  const W = host.clientWidth || 320, H = 150, m = { l: 34, r: 8, t: 8, b: 32 };
+  const mn = Math.min(...values), mx = Math.max(...values);
+  const w = (mx - mn) / bins || 1;
+  const cnt = new Array(bins).fill(0);
+  for (const v of values) cnt[Math.min(bins - 1, Math.floor((v - mn) / w))]++;
+  const cmax = Math.max(...cnt);
+  const svg = el('svg', { width: W, height: H, class: 'chart' });
+  const bw = (W - m.l - m.r) / bins;
+  cnt.forEach((c, i) => {
+    const h = c / cmax * (H - m.t - m.b);
+    svg.append(el('rect', { x: m.l + i * bw + 1, y: H - m.b - h, width: bw - 2, height: h, fill: color }));
+  });
+  const g = el('g', { class: 'grid' });
+  for (let i = 0; i <= bins; i += Math.ceil(bins / 4)) g.append(el('text', { x: m.l + i * bw, y: H - m.b + 13, 'text-anchor': 'middle' }, Math.round(mn + i * w)));
+  g.append(el('text', { x: m.l - 4, y: m.t + 8, 'text-anchor': 'end' }, cmax));
+  svg.append(g);
+  svg.append(el('text', { x: (W) / 2, y: H - 4, 'text-anchor': 'middle', class: 'axis-label' }, xLabel));
+  host.append(svg);
+}

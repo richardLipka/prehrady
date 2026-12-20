@@ -1,0 +1,277 @@
+// Výpočet zátopy nádrže za hrází nad digitálním modelem reliéfu.
+//
+// Algoritmus: "minimax priority-flood" (varianta Priority-Flood, Barnes et al. 2014,
+// původně Soille & Gratin 1994 / Planchon & Darboux 2002).
+// Ze semínka těsně nad hrází se voda šíří prioritní frontou podle "úrovně napojení":
+//     L(n) = max(z(n), L(c))     pro souseda n buňky c,
+// tj. nejnižší hladina, při které je buňka n hydraulicky spojena se semínkem
+// (minimum přes cesty z maxima výšek na cestě). Buňky hráze jsou nepřekročitelná bariéra.
+// Fronta vybírá buňky v neklesajícím pořadí L, takže jediný průchod dá:
+//   * zátopu pro LIBOVOLNOU hladinu h: {c : L(c) <= h},
+//   * celou čáru zatopených ploch a objemů (křivku H–A–V) prefixovými součty:
+//       A(h) = n(h)·a,   V(h) = (n(h)·h − Σz)·a,   a = plocha buňky,
+//   * přelivnou úroveň: první L, při které voda dosáhne terénu níže než pata hráze
+//     (obtékání hráze kolem zavázání nebo přeliv sedlem do jiného údolí).
+// Složitost O(N log N), paměť ~9 B na buňku.
+
+import { MinHeap } from './heap.js';
+import { rasterizePolyline, samplePolyline, polylineLength } from './rasterize.js';
+
+const DAM = 2, SEEN = 1;
+
+/**
+ * Šíření ze semínka. Vrací pořadí buněk, jejich úrovně napojení a diagnostiku.
+ * @param {import('./grid.js').Grid} grid
+ * @param {Uint8Array} state 0 = nenavštíveno, DAM = bariéra (pole se mění!)
+ * @param {number[]} seeds indexy buněk
+ * @param {object} o
+ * @param {number} o.limit maximální zkoumaná hladina
+ * @param {number} o.spillBelow přeliv = dosažení buňky s z < spillBelow
+ * @param {boolean} [o.stopAtSpill=true]
+ * @param {Float32Array} [o.levels] výstupní pole úrovní (NaN = nedosaženo)
+ */
+export function priorityFlood(grid, state, seeds, o) {
+  const { width: W, height: H, data: z } = grid;
+  const levels = o.levels;
+  const heap = new MinHeap(4096);
+  let order = new Int32Array(1 << 16), n = 0;
+  let spill = null;
+  const edge = { level: Infinity, sides: { N: Infinity, S: Infinity, W: Infinity, E: Infinity } };
+  for (const s of seeds) {
+    if (state[s]) continue;
+    state[s] = SEEN;
+    heap.push(z[s], s);
+  }
+  const DC = [-1, 0, 1, -1, 1, -1, 0, 1], DR = [-1, -1, -1, 0, 0, 1, 1, 1];
+  while (heap.size) {
+    const c = heap.pop();
+    const L = heap.lastKey;
+    if (L > o.limit) break;
+    if (n === order.length) { const t = new Int32Array(n * 2); t.set(order); order = t; }
+    order[n++] = c;
+    if (levels) levels[c] = L;
+    if (!spill && z[c] < o.spillBelow) {
+      spill = { level: L, cell: c };
+      if (o.stopAtSpill !== false) break;
+    }
+    const col = c % W, row = (c - col) / W;
+    for (let k = 0; k < 8; k++) {
+      const cc = col + DC[k], rr = row + DR[k];
+      if (cc < 0 || rr < 0 || cc >= W || rr >= H) {
+        // voda dosáhla okraje výpočetní oblasti -> oblast je třeba zvětšit
+        if (L < edge.level) edge.level = L;
+        const side = rr < 0 ? 'N' : rr >= H ? 'S' : cc < 0 ? 'W' : 'E';
+        if (L < edge.sides[side]) edge.sides[side] = L;
+        continue;
+      }
+      const nb = rr * W + cc;
+      if (state[nb]) continue;
+      const zn = z[nb];
+      if (zn !== zn) { // NaN: mimo data (zahraničí) – chová se jako okraj
+        if (L < edge.level) edge.level = L;
+        continue;
+      }
+      state[nb] = SEEN;
+      heap.push(zn > L ? zn : L, nb);
+    }
+  }
+  return { order: order.subarray(0, n), count: n, spill, edge };
+}
+
+/**
+ * Hlavní funkce: z hráze (lomené čáry) a výšky koruny spočte zátopu a křivku H–A–V.
+ *
+ * @param {import('./grid.js').Grid} grid DMR v EPSG:5514
+ * @param {number[][]} damLine body osy hráze [[x,y],...] v EPSG:5514
+ * @param {object} opt
+ * @param {number} [opt.crestLevel] kóta koruny hráze [m n. m.]
+ * @param {number} [opt.damHeight] alternativně výška hráze nad patou [m]
+ * @param {number} [opt.spillTol=1] tolerance [m] pro detekci přelivu pod úroveň paty
+ * @param {number} [opt.levelStep=0.25] krok křivky H–A–V [m]
+ * @param {1|-1|'auto'} [opt.side='auto'] strana nádrže vzhledem k ose hráze (normála vlevo = +1)
+ * @param {{up:number[], down:number[]}} [opt.flow] směr toku přes hráz (DIBAVOD) – pro 'auto'
+ * @param {number[]} [opt.seedXY] explicitní bod uvnitř nádrže (pak se strana neurčuje)
+ * @param {number} [opt.spillBelow] explicitní kóta pro detekci přelivu (výchozí pata − spillTol)
+ */
+export function computeReservoir(grid, damLine, opt = {}) {
+  const t0 = performance.now();
+  const { width: W, height: H, data: z } = grid;
+  const N = W * H;
+  const spillTol = opt.spillTol ?? 1;
+  const step = opt.levelStep ?? 0.25;
+
+  // 1) hráz do rastru
+  const { cells: damCells, seg } = rasterizePolyline(grid, damLine);
+  if (damCells.length < 2) throw new Error('Hráz leží mimo výpočetní oblast.');
+  let foot = -1, zFoot = Infinity, footSeg = 0;
+  damCells.forEach((c, k) => { if (z[c] < zFoot) { zFoot = z[c]; foot = c; footSeg = seg[k]; } });
+  if (!isFinite(zFoot)) throw new Error('Pod hrází nejsou výšková data.');
+  const crestLevel = opt.crestLevel ?? zFoot + (opt.damHeight ?? 20);
+  const spillBelow = opt.spillBelow ?? zFoot - spillTol;
+  if (crestLevel <= zFoot && !opt.seedXY) throw new Error('Koruna hráze musí být nad patou.');
+
+  const state = new Uint8Array(N);
+  for (const c of damCells) state[c] = DAM;
+
+  // 2) semínka po obou stranách hráze kolmo na úsek s nejnižším bodem (koryto)
+  const [ax, ay] = damLine[footSeg], [bx, by] = damLine[footSeg + 1];
+  const len = Math.hypot(bx - ax, by - ay);
+  const nx = -(by - ay) / len, ny = (bx - ax) / len; // normála vlevo od směru kreslení
+  const [fx, fy] = grid.center(foot);
+  const seedFor = (sign) => {
+    for (let k = 1; k <= 8; k++) {
+      const i = grid.indexOf(fx + sign * nx * k * grid.res * 0.75, fy + sign * ny * k * grid.res * 0.75);
+      if (i >= 0 && state[i] !== DAM && z[i] === z[i]) return i;
+    }
+    return -1;
+  };
+  const seeds = { 1: seedFor(1), [-1]: seedFor(-1) };
+
+  // 3) určení strany nádrže: na straně pod hrází voda "uteče" pod úroveň paty hned,
+  //    na straně nádrže až při vysoké hladině (nebo vůbec).
+  let side = opt.side;
+  const sideTest = {};
+  if (opt.seedXY) {
+    seeds[0] = grid.indexOf(...opt.seedXY);
+    side = 0;
+  } else if ((side !== 1 && side !== -1) && opt.flow && seeds[1] >= 0 && seeds[-1] >= 0) {
+    // a) směr toku z říční sítě: nádrž je na straně, odkud řeka přitéká
+    const score = (s) => {
+      const [x, y] = grid.center(seeds[s]);
+      return Math.hypot(x - opt.flow.up[0], y - opt.flow.up[1]) - Math.hypot(x - opt.flow.down[0], y - opt.flow.down[1]);
+    };
+    side = score(1) <= score(-1) ? 1 : -1;
+    sideTest.method = 'flow';
+  } else if (side !== 1 && side !== -1) {
+    // b) z terénu: na straně pod hrází voda "uteče" pod úroveň paty hned
+    const cap = zFoot + Math.min(3, (crestLevel - zFoot) / 2);
+    for (const s of [1, -1]) {
+      if (seeds[s] < 0) { sideTest[s] = -Infinity; continue; }
+      const st = state.slice();
+      const r = priorityFlood(grid, st, [seeds[s]], { limit: cap, spillBelow });
+      sideTest[s] = r.spill ? r.spill.level : Infinity;
+    }
+    if (sideTest[1] === sideTest[-1]) {
+      // nerozhodně (velmi plochá řeka, chybějící data za hranicí): výše položený terén
+      // podél normály 100–400 m od paty je proti proudu
+      const mean = (s) => {
+        let sum = 0, n = 0;
+        for (let d = 100; d <= 400; d += 25) {
+          const i = grid.indexOf(fx + s * nx * d, fy + s * ny * d);
+          if (i >= 0 && z[i] === z[i] && state[i] !== DAM) { sum += Math.min(z[i], crestLevel); n++; }
+        }
+        return n ? sum / n : -Infinity;
+      };
+      sideTest[1] = mean(1); sideTest[-1] = mean(-1);
+      sideTest.method = 'terrain-tie';
+    } else sideTest.method = 'spill';
+    side = sideTest[1] >= sideTest[-1] ? 1 : -1;
+  }
+  const seed = seeds[side];
+  if (seed < 0 || state[seed]) throw new Error('Nelze umístit semínko nádrže vedle hráze.');
+  const zSeed = z[seed];
+
+  // 4) hlavní šíření až po korunu hráze
+  const levels = new Float32Array(N).fill(NaN);
+  const fl = priorityFlood(grid, state, [seed], { limit: crestLevel, spillBelow, levels });
+
+  // maximální využitelná hladina: koruna, přeliv, nebo okraj dat (pak je výsledek neúplný)
+  const spillLevel = fl.spill ? fl.spill.level : Infinity;
+  // buňky s úrovní rovnou přelivné hladině už mohou ležet za hrází -> hladina těsně pod přelivem
+  const maxLevel = Math.min(crestLevel, spillLevel - 0.01);
+
+  // 5) křivka H–A–V z prefixových součtů (order je seřazené podle úrovně)
+  const a = grid.cellArea;
+  const hs = [], As = [], Vs = [];
+  let p = 0, cnt = 0, sumZ = 0;
+  const order = fl.order;
+  const h0 = Math.ceil(Math.min(zFoot, zSeed) / step) * step;
+  for (let h = h0; h <= maxLevel + 1e-9; h += step) {
+    while (p < order.length && levels[order[p]] <= h) { cnt++; sumZ += z[order[p]]; p++; }
+    hs.push(h); As.push(cnt * a); Vs.push((cnt * h - sumZ) * a);
+  }
+
+  // 6) geometrie hráze při koruně
+  const dam = damGeometry(grid, damLine, crestLevel, opt);
+
+  return {
+    grid, levels, order: fl.order, damCells, side, sideTest,
+    zFoot, zSeed, footXY: [fx, fy], crestLevel, maxLevel,
+    spill: fl.spill ? { level: spillLevel, xy: grid.center(fl.spill.cell) } : null,
+    edge: fl.edge,
+    curve: { h: hs, area: As, volume: Vs },
+    dam,
+    ms: performance.now() - t0,
+  };
+}
+
+/** Plocha [m²] a objem [m³] nádrže pro hladinu h (interpolací z křivky H–A–V). */
+export function atLevel(curve, h) {
+  const { h: H, area: A, volume: V } = curve;
+  if (!H.length || h < H[0]) return { area: 0, volume: 0 };
+  if (h >= H[H.length - 1]) return { area: A[A.length - 1], volume: V[V.length - 1] };
+  let i = 0;
+  while (H[i + 1] < h) i++;
+  const t = (h - H[i]) / (H[i + 1] - H[i]);
+  return { area: A[i] + t * (A[i + 1] - A[i]), volume: V[i] + t * (V[i + 1] - V[i]) };
+}
+
+/** Hladina pro zadaný objem (inverze křivky). */
+export function levelForVolume(curve, vol) {
+  const { h: H, volume: V } = curve;
+  if (vol <= 0) return H[0];
+  for (let i = 1; i < V.length; i++) {
+    if (V[i] >= vol) return H[i - 1] + (vol - V[i - 1]) / (V[i] - V[i - 1]) * (H[i] - H[i - 1]);
+  }
+  return H[H.length - 1];
+}
+
+/**
+ * Hloubky vody pro hladinu h: Float32Array (NaN = sucho) + statistiky.
+ * Používá úrovně napojení, takže respektuje hydraulickou souvislost (nezaplaví izolované sníženiny).
+ */
+export function depthAt(res, h) {
+  const { grid, levels, order } = res;
+  const depth = new Float32Array(grid.width * grid.height).fill(NaN);
+  let n = 0, maxD = 0;
+  const bb = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let k = 0; k < order.length; k++) {
+    const c = order[k];
+    if (levels[c] > h) break;
+    const d = h - grid.data[c];
+    depth[c] = d; n++; if (d > maxD) maxD = d;
+    const col = c % grid.width, row = (c - col) / grid.width;
+    if (col < bb[0]) bb[0] = col; if (row < bb[1]) bb[1] = row;
+    if (col > bb[2]) bb[2] = col; if (row > bb[3]) bb[3] = row;
+  }
+  return { depth, cells: n, area: n * grid.cellArea, maxDepth: maxD, cellBBox: bb };
+}
+
+/**
+ * Geometrie hráze: podélný profil terénu v ose, délka v koruně, max. výška,
+ * zavázání do svahů a orientační objem tělesa sypané hráze (lichoběžník).
+ */
+export function damGeometry(grid, damLine, crestLevel, opt = {}) {
+  const b = opt.crestWidth ?? 6;              // šířka koruny [m]
+  const m = (opt.slopeUp ?? 2.5) + (opt.slopeDown ?? 2.2); // sklony svahů 1:m
+  const step = grid.res / 2;
+  const prof = samplePolyline(damLine, step).map((p) => ({ ...p, z: grid.sample(p.x, p.y) }));
+  let crestLen = 0, maxH = 0, vol = 0;
+  for (let i = 1; i < prof.length; i++) {
+    const ds = prof[i].s - prof[i - 1].s;
+    const h = Math.max(0, crestLevel - (prof[i].z + prof[i - 1].z) / 2);
+    if (h > 0) crestLen += ds;
+    maxH = Math.max(maxH, h);
+    vol += (b * h + 0.5 * m * h * h) * ds;
+  }
+  const first = prof[0], last = prof[prof.length - 1];
+  return {
+    profile: prof,
+    totalLength: polylineLength(damLine),
+    crestLength: crestLen,
+    maxHeight: maxH,
+    fillVolume: vol,
+    leftTied: first.z >= crestLevel,
+    rightTied: last.z >= crestLevel,
+  };
+}

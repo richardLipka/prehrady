@@ -1,0 +1,352 @@
+// 3D pohled (three.js): terén z DMR jako mřížka v EPSG:5514, potažený podkladovou mapou
+// ČÚZK exportovanou přímo v S-JTSK (bez přepočtu), voda (nádrž nebo vlna) jako
+// průsvitná plocha, toky a hráz. Převýšení = měřítko osy z celé scény (group.scale.z),
+// takže jeho změna nic nepřepočítává.
+import * as THREE from 'three';
+import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
+
+export class View3D {
+  constructor(host) {
+    this.host = host;
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    host.appendChild(this.renderer.domElement);
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0xdfe8f2);
+    this.camera = new THREE.PerspectiveCamera(40, 1, 5, 4e5);
+    this.camera.up.set(0, 0, 1);
+    this.controls = new MapControls(this.camera, this.renderer.domElement);
+    this.controls.screenSpacePanning = false;
+    this.controls.maxPolarAngle = Math.PI * 0.49;
+    this.controls.enableDamping = false;
+    this.controls.addEventListener('change', () => this.render());
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8070, 1.6));
+    this.sun = new THREE.DirectionalLight(0xffffff, 1.6);
+    this.sun.position.set(-1, 1, 1.2); // světlo od severozápadu jako u stínovaného reliéfu
+    this.scene.add(this.sun);
+    this.world = new THREE.Group(); // souřadnice: x, y od středu výřezu [m]; z = výška − z0
+    this.scene.add(this.world);
+    this.exag = 1;
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(host);
+    this.resize();
+  }
+
+  resize() {
+    const w = this.host.clientWidth || 1, h = this.host.clientHeight || 1;
+    this.renderer.setSize(w, h, false);
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.render();
+  }
+
+  render() {
+    if (!this.pending) {
+      this.pending = true;
+      requestAnimationFrame(() => {
+        this.pending = false;
+        this.renderer.render(this.scene, this.camera);
+        this.onRender?.();
+      });
+    }
+  }
+
+  /** Výška povrchu (terén, nebo hladina, je-li výš a voda je vidět) v lokálních souřadnicích. */
+  surfaceAt(lx, ly) {
+    const g = this.grid, W = g.width;
+    const fc = (lx + this.cx - g.xmin) / g.res - 0.5, fr = (g.ymax - ly - this.cy) / g.res - 0.5;
+    if (fc < 0 || fr < 0 || fc > W - 1 || fr > g.height - 1) return NaN;
+    const c = Math.min(W - 2, Math.floor(fc)), r = Math.min(g.height - 2, Math.floor(fr));
+    const tx = fc - c, ty = fr - r, i = r * W + c;
+    const bil = (a) => (1 - ty) * ((1 - tx) * a[3 * i + 2] + tx * a[3 * (i + 1) + 2]) + ty * ((1 - tx) * a[3 * (i + W) + 2] + tx * a[3 * (i + W + 1) + 2]);
+    const t = bil(this.tpos);
+    return this.water?.visible ? Math.max(t, bil(this.water.geometry.attributes.position.array)) : t;
+  }
+
+  /**
+   * Bod povrchu pod kurzorem: paprsek z kamery krokuje po výškovém poli (krok ~ půl buňky)
+   * a průsečík zpřesní bisekcí. Rychlejší než raycast proti milionu trojúhelníků.
+   * @returns {{x:number, y:number, z:number}|null} x, y v EPSG:5514, z [m n. m.]
+   */
+  pick(clientX, clientY) {
+    if (!this.terrain) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, this.camera);
+    const o = ray.ray.origin, d = ray.ray.direction, k = this.exag;
+    const below = (t) => { const h = this.surfaceAt(o.x + d.x * t, o.y + d.y * t); return h === h && o.z + d.z * t <= h * k; };
+    const g = this.grid, step = g.res * 0.5, tMax = Math.max(g.width, g.height) * g.res * 4 + o.length();
+    let t0 = 0;
+    for (let t = step; t < tMax; t += step) {
+      if (below(t)) {
+        let a = t0, b = t;
+        for (let n = 0; n < 20; n++) { const m = (a + b) / 2; if (below(m)) b = m; else a = m; }
+        const lx = o.x + d.x * b, ly = o.y + d.y * b;
+        return { x: lx + this.cx, y: ly + this.cy, z: this.surfaceAt(lx, ly) + this.z0 };
+      }
+      t0 = t;
+    }
+    return null;
+  }
+
+  /** Značka sondy (svislá tyčka s kuličkou) v bodě 5514; null = skrýt. */
+  setMarker(p) {
+    if (!this.marker) {
+      const grp = new THREE.Group();
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffd400, depthTest: false });
+      grp.add(new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), mat));
+      const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 1, 8), new THREE.MeshBasicMaterial({ color: 0x222222, depthTest: false }));
+      stick.rotation.x = Math.PI / 2;
+      grp.add(stick);
+      grp.renderOrder = 10;
+      grp.children.forEach((c) => { c.renderOrder = 10; });
+      this.marker = grp;
+      this.scene.add(grp);
+    }
+    if (!p) { this.marker.visible = false; this.render(); return; }
+    const zW = (p.z - this.z0) * this.exag;
+    const dist = this.camera.position.distanceTo(new THREE.Vector3(p.x - this.cx, p.y - this.cy, zW));
+    const s = dist * 0.006; // stálá velikost na obrazovce
+    const [ball, stick] = this.marker.children;
+    ball.scale.setScalar(s);
+    ball.position.set(0, 0, 6 * s);
+    stick.scale.set(s, 6 * s, s);
+    stick.position.set(0, 0, 3 * s);
+    this.marker.position.set(p.x - this.cx, p.y - this.cy, zW);
+    this.marker.visible = true;
+    this.render();
+  }
+
+  /** Projekce bodu 5514 (z v m n. m.) na obrazovku [px] v rámci plátna; null = za kamerou. */
+  project(x, y, z) {
+    const v = new THREE.Vector3(x - this.cx, y - this.cy, (z - this.z0) * this.exag).project(this.camera);
+    if (v.z > 1) return null;
+    const el = this.renderer.domElement;
+    return [(v.x + 1) / 2 * el.clientWidth, (1 - v.y) / 2 * el.clientHeight];
+  }
+
+  /** Výška povrchu v bodě 5514 [m n. m.] (pro popisky připnutých bodů). */
+  surfaceZ(x, y) {
+    const h = this.surfaceAt(x - this.cx, y - this.cy);
+    return h === h ? h + this.z0 : NaN;
+  }
+
+  _drop(name) {
+    const o = this[name];
+    if (!o) return;
+    this.world.remove(o);
+    o.geometry?.dispose();
+    if (o.material) { o.material.map?.dispose(); o.material.dispose(); }
+    this[name] = null;
+  }
+
+  /**
+   * Terén. grid = Grid DMR (5514), pole z (NaN = bez dat).
+   * Vrcholy ve středech buněk, UV na obálku mřížky.
+   */
+  setTerrain(grid) {
+    this._drop('terrain'); this._drop('water'); this._drop('lines'); this._drop('dam');
+    this.grid = grid;
+    const W = grid.width, H = grid.height, z = grid.data;
+    let z0 = Infinity, z1 = -Infinity;
+    for (let i = 0; i < z.length; i++) if (z[i] === z[i]) { if (z[i] < z0) z0 = z[i]; if (z[i] > z1) z1 = z[i]; }
+    this.z0 = z0; this.zRange = z1 - z0;
+    this.cx = grid.xmin + (W * grid.res) / 2;
+    this.cy = grid.ymax - (H * grid.res) / 2;
+    const pos = new Float32Array(W * H * 3), uv = new Float32Array(W * H * 2);
+    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+      const i = r * W + c;
+      pos[3 * i] = grid.xmin + (c + 0.5) * grid.res - this.cx;
+      pos[3 * i + 1] = grid.ymax - (r + 0.5) * grid.res - this.cy;
+      pos[3 * i + 2] = z[i] === z[i] ? z[i] - z0 : 0;
+      uv[2 * i] = (c + 0.5) / W;
+      uv[2 * i + 1] = 1 - (r + 0.5) / H;
+    }
+    this.tpos = pos;
+    const idx = [];
+    for (let r = 0; r + 1 < H; r++) for (let c = 0; c + 1 < W; c++) {
+      const a = r * W + c, b = a + 1, d = a + W, e = d + 1;
+      if (z[a] !== z[a] || z[b] !== z[b] || z[d] !== z[d] || z[e] !== z[e]) continue;
+      idx.push(a, d, b, b, d, e);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setIndex(new THREE.Uint32BufferAttribute(idx, 1));
+    g.computeVertexNormals();
+    const m = new THREE.MeshLambertMaterial({ color: 0xd8d2c4 });
+    this.terrain = new THREE.Mesh(g, m);
+    this.world.add(this.terrain);
+    this.render();
+  }
+
+  /** Podkladová mapa jako textura terénu (URL obrázku v obálce mřížky). */
+  async setTexture(url) {
+    const tex = await new THREE.TextureLoader().setCrossOrigin('anonymous').loadAsync(url);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    if (!this.terrain) { tex.dispose(); return; }
+    this.terrain.material.map?.dispose();
+    this.terrain.material.map = tex;
+    this.terrain.material.color.set(0xffffff);
+    this.terrain.material.needsUpdate = true;
+    this.render();
+  }
+
+  /** Výška terénu (bilineárně) v souřadnicích 5514 – pro kreslení čar nad terén. */
+  heightAt(x, y) {
+    const g = this.grid;
+    const fc = (x - g.xmin) / g.res - 0.5, fr = (g.ymax - y) / g.res - 0.5;
+    const c = Math.max(0, Math.min(g.width - 2, Math.floor(fc))), r = Math.max(0, Math.min(g.height - 2, Math.floor(fr)));
+    const tx = Math.min(1, Math.max(0, fc - c)), ty = Math.min(1, Math.max(0, fr - r));
+    const p = this.tpos, i = r * g.width + c, W = g.width;
+    return (1 - ty) * ((1 - tx) * p[3 * i + 2] + tx * p[3 * (i + 1) + 2]) + ty * ((1 - tx) * p[3 * (i + W) + 2] + tx * p[3 * (i + W + 1) + 2]);
+  }
+
+  /**
+   * Voda na vrcholech terénní mřížky – pevná topologie, při každém snímku se jen přepíší
+   * výšky a barvy (plynulé přehrávání). surf[i] = hladina [m n. m.] nebo NaN (sucho),
+   * depth[i] = hloubka; lut = 256 barev [r,g,b,…] pro hloubku 0…dmax.
+   * Suché vrcholy leží 0,5 m pod terénem, takže okraj vody protne terén zhruba v místě břehu
+   * a zcela suché trojúhelníky zakryje terén.
+   */
+  updateWater(surf, depth, lut, dmax) {
+    if (!this.terrain) return;
+    const g = this.grid, W = g.width, H = g.height, N = W * H;
+    if (!this.water) {
+      const pos = new Float32Array(N * 3), nor = new Float32Array(N * 3), col = new Float32Array(N * 3);
+      for (let i = 0; i < N; i++) { pos[3 * i] = this.tpos[3 * i]; pos[3 * i + 1] = this.tpos[3 * i + 1]; nor[3 * i + 2] = 1; }
+      const idx = new Uint32Array((W - 1) * (H - 1) * 6);
+      let k = 0;
+      for (let r = 0; r + 1 < H; r++) for (let c = 0; c + 1 < W; c++) {
+        const a = r * W + c, b = a + 1, d = a + W, e = d + 1;
+        idx[k++] = a; idx[k++] = d; idx[k++] = b; idx[k++] = b; idx[k++] = d; idx[k++] = e;
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+      geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3).setUsage(THREE.DynamicDrawUsage));
+      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      const m = new THREE.MeshPhongMaterial({ vertexColors: true, transparent: true, opacity: 0.8, shininess: 90, specular: 0x6688aa, depthWrite: false });
+      this.water = new THREE.Mesh(geo, m);
+      this.water.renderOrder = 2;
+      this.water.frustumCulled = false;
+      this.world.add(this.water);
+    }
+    const geo = this.water.geometry, pos = geo.attributes.position.array, col = geo.attributes.color.array, tp = this.tpos;
+    const z0 = this.z0, kd = 255 / (dmax || 1);
+    const r0 = lut[0] / 255, g0 = lut[1] / 255, b0 = lut[2] / 255;
+    for (let i = 0; i < N; i++) {
+      const s = surf[i];
+      if (s === s) {
+        pos[3 * i + 2] = s - z0;
+        const k = 3 * Math.min(255, (depth[i] * kd) | 0);
+        col[3 * i] = lut[k] / 255; col[3 * i + 1] = lut[k + 1] / 255; col[3 * i + 2] = lut[k + 2] / 255;
+      } else {
+        pos[3 * i + 2] = tp[3 * i + 2] - 0.5;
+        col[3 * i] = r0; col[3 * i + 1] = g0; col[3 * i + 2] = b0;
+      }
+    }
+    geo.attributes.position.needsUpdate = true;
+    geo.attributes.color.needsUpdate = true;
+    this.water.visible = true;
+    this.render();
+  }
+
+  hideWater() {
+    if (this.water) { this.water.visible = false; this.render(); }
+  }
+
+  /** Čáry nad terénem: [{pts:[[x,y],…] (5514), color:'css', lift?}] */
+  setLines(lines) {
+    this._drop('lines');
+    if (!this.terrain || !lines?.length) { this.render(); return; }
+    const pos = [], col = [];
+    const c3 = new THREE.Color();
+    const g = this.grid, x0 = g.xmin, x1 = g.xmin + g.width * g.res, y0 = g.ymax - g.height * g.res, y1 = g.ymax;
+    const inside = (p) => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1;
+    for (const L of lines) {
+      c3.setStyle(L.color);
+      const lift = L.lift ?? 3;
+      // zhuštění, aby čára sledovala terén i na dlouhých úsecích
+      let prev = null;
+      for (const p of L.pts) {
+        if (prev && (inside(prev) || inside(p))) {
+          const d = Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+          const k = Math.max(1, Math.ceil(d / g.res));
+          for (let s = 0; s < k; s++) {
+            const a = [prev[0] + (p[0] - prev[0]) * s / k, prev[1] + (p[1] - prev[1]) * s / k];
+            const b = [prev[0] + (p[0] - prev[0]) * (s + 1) / k, prev[1] + (p[1] - prev[1]) * (s + 1) / k];
+            if (!inside(a) || !inside(b)) continue;
+            pos.push(a[0] - this.cx, a[1] - this.cy, this.heightAt(a[0], a[1]) + lift, b[0] - this.cx, b[1] - this.cy, this.heightAt(b[0], b[1]) + lift);
+            col.push(c3.r, c3.g, c3.b, c3.r, c3.g, c3.b);
+          }
+        }
+        prev = p;
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    this.lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: true }));
+    this.lines.renderOrder = 3;
+    this.world.add(this.lines);
+    this.render();
+  }
+
+  /** Hráz jako svislá stěna od terénu ke koruně. line [[x,y],…] (5514). */
+  setDam(line, crest) {
+    this._drop('dam');
+    if (!this.terrain || !line || line.length < 2 || !isFinite(crest)) { this.render(); return; }
+    const pos = [];
+    const zc = crest - this.z0;
+    for (let k = 1; k < line.length; k++) {
+      const a = line[k - 1], b = line[k];
+      const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / this.grid.res));
+      for (let s = 0; s < n; s++) {
+        const p = [a[0] + (b[0] - a[0]) * s / n, a[1] + (b[1] - a[1]) * s / n];
+        const q = [a[0] + (b[0] - a[0]) * (s + 1) / n, a[1] + (b[1] - a[1]) * (s + 1) / n];
+        const zp = Math.min(zc, this.heightAt(...p)) - 1, zq = Math.min(zc, this.heightAt(...q)) - 1;
+        const P = [p[0] - this.cx, p[1] - this.cy], Q = [q[0] - this.cx, q[1] - this.cy];
+        pos.push(P[0], P[1], zp, Q[0], Q[1], zq, Q[0], Q[1], zc, P[0], P[1], zp, Q[0], Q[1], zc, P[0], P[1], zc);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.computeVertexNormals();
+    this.dam = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0xb03a2e, side: THREE.DoubleSide }));
+    this.world.add(this.dam);
+    this.render();
+  }
+
+  setExaggeration(k) {
+    this.exag = k;
+    this.world.scale.set(1, 1, k);
+    this.render();
+  }
+
+  /** Kamera šikmo od jihu (popř. z daného azimutu) na celý výřez. */
+  home(target) {
+    const g = this.grid; if (!g) return;
+    const span = Math.max(g.width, g.height) * g.res;
+    const t = target ? new THREE.Vector3(target[0] - this.cx, target[1] - this.cy, 0) : new THREE.Vector3(0, 0, 0);
+    t.z = (this.heightAt(t.x + this.cx, t.y + this.cy) || this.zRange / 2) * this.exag;
+    this.controls.target.copy(t);
+    this.camera.position.set(t.x, t.y - span * 0.95, t.z + span * 0.75);
+    this.controls.update();
+    this.render();
+  }
+
+  dispose() {
+    this.ro.disconnect();
+    if (this.marker) this.scene.remove(this.marker);
+    for (const k of ['terrain', 'water', 'lines', 'dam']) this._drop(k);
+    this.controls.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}

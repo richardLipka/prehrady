@@ -1,0 +1,143 @@
+// Web Worker: těžké výpočty mimo hlavní vlákno (stahování DMR, zátopa, 2D model).
+import { DemProvider } from '../data/demProvider.js';
+import { computeReservoirAuto } from '../core/autoReservoir.js';
+import { setupDamBreak } from '../core/damBreak.js';
+import { prepareExistingDam } from '../core/existingDam.js';
+import { vectorProvider, loadDamData } from '../data/staticVector.js';
+
+const dem = new DemProvider({ maxTilesInMemory: 64 });
+let lastReservoir = null;
+let sim = null; // běžící / pozastavená simulace protržení
+// Číslo běhu (nová hráz = nový běh). Každá odpověď ho nese, hlavní vlákno zahodí zprávy
+// starých běhů; probíhající výpočet starého běhu se při nejbližším hlášení stavu přeruší.
+let run = 0;
+const STALE = '__stale_run__';
+const post = (msg, r = run) => postMessage({ ...msg, run: r });
+
+function resVolume(s, g) {
+  let v = 0;
+  for (let i = 0; i < s.h.length; i++) if (s.initialWet[i]) v += s.h[i];
+  return v * g.res * g.res;
+}
+
+/**
+ * Smyčka 2D modelu. Počítá po dávkách ~100 ms a mezi nimi vrací řízení, aby se zpracovaly
+ * zprávy stop / reset (dřív se kontrolovalo až po každém snímku, což při jemné síti
+ * trvalo desítky sekund). Stav řešiče zůstává ve workeru, takže jde pokračovat.
+ */
+function runSim() {
+  const S = sim;
+  S.running = true; S.stop = null;
+  S.done = (async () => {
+    const { s, g } = S;
+    let nextFrame = (Math.floor(s.t / S.frameEvery) + 1) * S.frameEvery;
+    const frame = () => {
+      const vRes = resVolume(s, g);
+      S.series.push([s.t, (S.lastV - vRes) / Math.max(1, s.t - S.lastT)]);
+      S.lastV = vRes; S.lastT = s.t;
+      const h = s.h.slice();
+      postMessage({ type: 'frame', run: S.run, t: s.t, h, wallMs: S.wall, outflow: S.series }, [h.buffer]);
+    };
+    while (s.t < S.tEnd - 1e-6 && !S.stop) {
+      const w0 = performance.now();
+      while (performance.now() - w0 < 100 && s.t < S.tEnd - 1e-6) {
+        s.step(Math.min(10, nextFrame - s.t + 1e-6, S.tEnd - s.t + 1e-6));
+        if (s.t >= nextFrame - 1e-6) { frame(); nextFrame += S.frameEvery; }
+      }
+      S.wall += performance.now() - w0;
+      post({ type: 'progress', t: s.t, tEnd: S.tEnd, wallMs: S.wall }, S.run);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    S.running = false;
+    if (S.stop === 'reset') return;
+    if (S.series.length === 0 || S.series[S.series.length - 1][0] < s.t - 1e-6) frame();
+    post({
+      type: S.stop === 'pause' ? 'dambreak-paused' : 'dambreak-done',
+      t: s.t, hmax: s.hmax.slice(), arrival: s.arrival.slice(), initialWet: s.initialWet, outflowVolume: s.outflowVolume,
+    }, S.run);
+  })();
+}
+
+const status = (msg) => post({ type: 'status', msg });
+/** Hlášení stavu pro výpočet běhu r – zároveň místo, kde se zastaralý výpočet přeruší. */
+const statusFor = (r) => (msg) => { if (r !== run) throw new Error(STALE); status(msg); };
+
+function postReservoir(r, extra = {}, rr = run) {
+  const g = r.grid;
+  // kopie (structured clone) – worker si výsledek ponechá pro 2D model
+  post({
+    type: 'reservoir', ...extra,
+    grid: { width: g.width, height: g.height, xmin: g.xmin, ymax: g.ymax, res: g.res, data: g.data },
+    levels: r.levels, order: r.order,
+    result: {
+      zFoot: r.zFoot, zSeed: r.zSeed, crestLevel: r.crestLevel, maxLevel: r.maxLevel, side: r.side, sideMethod: r.sideTest?.method,
+      spill: r.spill, edge: { level: r.edge.level }, curve: r.curve, footXY: r.footXY,
+      dam: { ...r.dam, profile: r.dam.profile.map((p) => [p.s, p.z]) }, complete: r.complete, log: r.log, ms: r.ms,
+    },
+  }, rr);
+}
+
+async function stopSim() {
+  if (sim?.running) { sim.stop = 'reset'; await sim.done; }
+  sim = null;
+}
+
+onmessage = async (e) => {
+  const m = e.data;
+  if (m.run != null && m.run > run) run = m.run;
+  const my = run;
+  try {
+    if (m.type === 'clear') {
+      // nová hráz: zahodit simulaci, nádrž i syntetické dno předchozí
+      await stopSim();
+      lastReservoir = null;
+      dem.patches = [];
+    } else if (m.type === 'reservoir') {
+      await stopSim();
+      dem.patches = []; // navržená hráz: bez syntetického dna existující nádrže
+      const r = await computeReservoirAuto(dem, m.damLine, { ...m.opt, onStatus: statusFor(my) });
+      if (my !== run) return;
+      lastReservoir = r;
+      postReservoir(r, {}, my);
+    } else if (m.type === 'existing') {
+      await stopSim();
+      dem.patches = [];
+      // vektory ZABAGED předpřipravené (public/data/nadrze), jinak živý dotaz
+      const data = m.dataBase ? await loadDamData(m.dataBase, m.nadrz.id) : null;
+      const vector = vectorProvider(data);
+      const { r, damLine } = await prepareExistingDam(dem, m.nadrz, { onStatus: statusFor(my), vector });
+      if (vector.stats.live) console.info(`nádrž ${m.nadrz.nazev}: ${vector.stats.live} dotaz(y) na ZABAGED živě`);
+      if (my !== run) return;
+      lastReservoir = r;
+      postReservoir(r, { existing: r.existing, damLine }, my);
+    } else if (m.type === 'dambreak') {
+      if (!lastReservoir) throw new Error('Nejprve spočítejte nádrž.');
+      await stopSim();
+      const sb = await setupDamBreak(dem, lastReservoir, { ...m.opt, onStatus: statusFor(my) });
+      if (my !== run) return;
+      const g = sb.grid, s = sb.solver;
+      post({
+        type: 'dambreak-init',
+        grid: { width: g.width, height: g.height, xmin: g.xmin, ymax: g.ymax, res: g.res },
+        z: g.data.slice(), // terén včetně tělesa hráze – pro sondu (výška hladiny)
+        breach: sb.breach, Vw: sb.Vw, hb: sb.hb, peakEstimates: sb.peakEstimates,
+      }, my);
+      sim = { s, g, run: my, tEnd: m.opt.hours * 3600, frameEvery: m.opt.frameEvery ?? 300, series: [], lastV: resVolume(s, g), lastT: 0, wall: 0 };
+      post({ type: 'frame', t: 0, h: s.h.slice(), wallMs: 0, outflow: [] }, my); // výchozí stav pro přehrávání
+      runSim();
+    } else if (m.type === 'stop') {
+      if (sim?.running) sim.stop = 'pause';
+    } else if (m.type === 'resume') {
+      if (sim && !sim.running) {
+        if (m.hours) sim.tEnd = Math.max(sim.tEnd, m.hours * 3600);
+        runSim();
+      }
+    } else if (m.type === 'reset') {
+      await stopSim();
+      post({ type: 'dambreak-reset' }, my);
+    }
+  } catch (err) {
+    if (err?.message === STALE) return; // výpočet předchozí hráze přerušen
+    post({ type: 'error', msg: err.message ?? String(err) }, my);
+  }
+};

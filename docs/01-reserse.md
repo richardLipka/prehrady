@@ -1,0 +1,296 @@
+# Rešerše: data, algoritmy a literatura pro modelování hypotetických přehrad v ČR
+
+Stav k 20. 12. 2026. Všechny uvedené webové služby byly v tento den ověřeny dotazem (HTTP 200,
+u služeb pro prohlížeč i hlavička CORS).
+
+---
+
+## 1. Výškopis (DMR)
+
+| Zdroj | Rozlišení / přesnost | Přístup | Pro prohlížeč |
+|---|---|---|---|
+| **ČÚZK DMR 5G** (digitální model reliéfu 5. generace, LLS 2009–2013, aktualizace) | grid 2 m z TIN; střední chyba výšky ~0,18 m v odkrytém a ~0,3 m v zalesněném terénu | ArcGIS ImageServer `https://ags.cuzk.gov.cz/arcgis2/rest/services/dmr5g/ImageServer`; ATOM soubory LAZ po mapových listech SM5 | **ano** – `exportImage` vrací surová Float32 data (`format=bsq`), CORS povolen, max. 15000 × 4100 px na dotaz |
+| **ČÚZK DMR 4G** | grid 5 × 5 m; ~0,3 m / ~1 m (les) | `…/arcgis2/rest/services/dmr4g/ImageServer` | **ano** (totéž) |
+| ČÚZK DMP 1G (povrch vč. budov a vegetace) | 2 m | `…/arcgis2/rest/services/dmp1g/ImageServer` | ano – vhodné pro vizualizaci, ne pro zátopu |
+| Copernicus DEM GLO-30 | 30 m, DSM (vč. vegetace) | AWS Open Data, COG `copernicus-dem-30m.s3.amazonaws.com` | ano (CORS u S3 nutno ověřit pro Range požadavky) |
+| AWS Terrain Tiles (Terrarium PNG) | proměnné, v ČR ~30 m (SRTM/GMTED) | `s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`, CORS `*` | ano – rychlý náhled, pro výpočet objemů hrubé |
+
+**Doporučení:** výpočet zátopy z **DMR 4G (5 m)**, pro malé nádrže DMR 5G (2 m); oba lze stahovat
+**přímo z prohlížeče po dlaždicích** jen pro řešené území – žádná lokální kopie celé ČR (stovky GB) není potřeba.
+
+**Omezení DMR pro nádrže:**
+- Laserové skenování neproniká vodou → existující nádrže, rybníky i koryta větších řek mají v DMR
+  **vodní hladinu z doby snímkování**, ne dno. Objem pod touto hladinou (stálé nadržení existujících
+  nádrží, koryto řeky) DMR nezachytí. Pro hypotetické přehrady na menších tocích je chyba malá
+  (koryto je zlomek zátopy), na velkých řekách nutno doplnit batymetrii koryta (např. lichoběžníkový
+  profil z šířky toku ZABAGED).
+- Mosty a propustky jsou v DMR odstraněny (terén pod nimi), náspy silnic a železnic zůstávají –
+  v 2D modelu vlny se proto chovají jako hráze (realisticky, dokud nejsou přelity).
+
+## 2. Vodstvo, povodí a hydrologie
+
+| Data | Obsah | Přístup |
+|---|---|---|
+| **DIBAVOD** (VÚV TGM) | A01/A02 vodní toky (síť s ID toků), A05 vodní nádrže + **tabulka 186 velkých nádrží s kótami, objemy, plochami a výškou hráze**, A07/A08 povodí IV./III. řádu, A11 povodí vodoměrných stanic, D03 záplavová území Q100, E04 vodoměrné stanice, I01 jezy | ZIP/SHP `https://www.dibavod.cz/data/download/dib_*.zip` (staženo do `data/raw/dibavod`) |
+| **ČHMÚ – otevřená data hydrologie** | metadata ~830 vodoměrných stanic (souřadnice, plocha povodí), **denní průtoky od roku 1919** (`historical/data/daily/H_<stanice>_DQ_<rok>.json`), **M-denní průtoky a Qa** za 1991–2020 (`characteristic/…/CHAR_MDQ_*.json`), N-leté kulminace (`annual_peakflow`), měrné křivky, **Qa pro všechny vodní útvary** (`product/data/characteristic/vodni_utvary_Qa_1991-2020_*.json`) | `https://opendata.chmi.cz/hydrology/` – **bez CORS** → předpřipraveno (`tools/prepare_data.py`) nebo proxy ve `vite.config.js` |
+| **ČHMÚ – rozvodnice** (`watersheds.gpkg`, 700 MB) | povodí 1.–4. řádu a „4. řádu plus“ (rozdělená i u hrází VD a vodoměrných stanic) s **kumulativní plochou povodí `asum_km2` a odkazem na recipienta** | `…/hydrology/product/data/gis_layer/watersheds.gpkg` (EPSG:32633) → dlaždice 20 km v `public/data/povodi` |
+| ZABAGED – vodstvo | vodní toky (s CHP), vodní plochy, **přehradní hráze a jezy** (osa), břehové čáry | ArcGIS REST s CORS (viz kap. 3) |
+| **Mapa vodní sítě ČÚZK** (ZABAGED, WMS) | vodní toky (vrstva 50) a vodní plochy (12) jako obraz pro podklad mapy; kreslí se až od ~1 : 190 000 (zoom 11). DATA250 (vrstvy 8, 18–20) od 1 : 380 000. | `https://ags.cuzk.gov.cz/arcgis/services/ZABAGED_POLOHOPIS/MapServer/WMSServer` – v aplikaci jako překryvná vrstva „Vodní síť ZABAGED“ |
+| HEIS VÚV – WMS | záplavová území Q5–Q500, aktivní zóny, útvary povrchových vod (ne celá síť toků) | `https://heis.vuv.cz/data/webmap/wms.dll` (vrstvy `isvs_*`) |
+| Generel LAPV (MZe) | lokality chráněné pro akumulaci povrchových vod (65 lokalit; aktualizace 2020 přidala 21) | **není publikován jako strojově čitelná geodata** – jen PDF (MZe, VÚV HEIS). Lze digitalizovat ručně jako seznam kandidátních profilů. |
+
+**Přítoky do nádrže (síť DIBAVOD A02).** Veřejná mapa ČÚZK je jen obraz bez topologie a
+od měřítka 1 : 190 000, na přehled celého povodí nestačí. Pro seznam toků se proto používá
+**DIBAVOD A02 „Vodní tok – jemné úseky“** (250 tis. úseků, 111 tis. km, S-JTSK): každý úsek má
+`UTOKJN_ID` = následující úsek po proudu a `TOK_ID` (název a recipient z A01 CEVT).
+Postup (`src/core/riverNet.js`):
+1. úsek, který osa hráze kříží (při více tocích ten s největším povodím);
+2. všechny úseky proti proudu (BFS po obrácené topologii, ~ms);
+3. plocha povodí po úsecích: plocha povodí IV. řádu (A07) rozdělená mezi jeho úseky podle
+   délky a sečtená proti proudu – u Opavy nad Novými Heřminovy 239,1 km² proti 233,4 km² ČHMÚ;
+4. strom přítoků (tok → kam ústí) s délkou v povodí, plochou v ústí, podílem na celku a
+   odhadem Qa ze specifického odtoku zvolené stanice; Strahlerův řád pro šířku čar;
+5. vodoměrné stanice ČHMÚ ležící na tocích povodí (do 250 m, při shodě jména toku 600 m) –
+   nabídnou se jako nejlepší analog pro plnění.
+Plocha z A07 pokrývá jen území ČR; u toků přitékajících ze zahraničí je třeba vzít plochu ČHMÚ.
+
+**Odhad průtoku v profilu hráze.** Profil obvykle není stanicí. Standardní postup (ČSN 75 1400,
+hydrologická analogie):
+1. plocha povodí k profilu `A` z rozvodnic ČHMÚ („4. řád plus“: `asum − a + f·a`);
+2. analogová stanice na stejném/podobném toku s poměrem ploch ~0,5–2;
+3. přenos Qa, M-denních průtoků i celé denní řady přes specifický odtok `q = Q/A`;
+4. kontrola proti `vodni_utvary_Qa_1991-2020_tekouci.json` (Qa na konci vodního útvaru).
+
+**Minimální zůstatkový průtok** (MZP) při plnění: nařízení vlády č. 401/2015 Sb. – podle Q355
+(Q330, (Q330+Q355)/2, Q340, (Q340+Q355)/2).
+
+## 3. Zástavba, obce, obyvatelé
+
+| Data | Obsah | Přístup |
+|---|---|---|
+| **RÚIAN** (ČÚZK) | **stavební objekty jako polygony** s kódem využití (rodinný dům, bytový dům, …), počtem bytů, podlaží; adresní místa; hranice obcí, katastrů, ZSJ | ArcGIS REST `https://ags.cuzk.gov.cz/arcgis/rest/services/RUIAN/MapServer` (vrstvy 1, 3, 12…), dotaz podle obálky, výstup GeoJSON, **CORS povolen** |
+| **ZABAGED polohopis** | budovy (plochy), **definiční body částí obcí s počtem obyvatel**, silnice, železnice, využití území (les, orná, louky – vhodné pro Manningovo n), chráněná území | `https://ags.cuzk.gov.cz/arcgis/rest/services/ZABAGED_POLOHOPIS/MapServer`, **CORS povolen** |
+| ČÚZK RÚIAN – SHP celostátně | hranice všech územních prvků (250 MB) | `https://services.cuzk.gov.cz/shp/stat/epsg-5514/1.zip` – nepotřebné, služba stačí |
+| ČSÚ, SLDB 2021 | počty obyvatel a průměrná obsazenost bytu | ČSÚ (pro koeficient osob/byt) |
+| OSM (Overpass API) | budovy, využití území | alternativa mimo ČR (příhraniční údolí) |
+
+**Odhad zasažených obyvatel:** Σ bytů zasažených obytných budov (RÚIAN `pocetbytu`, rodinný dům = 1)
+× průměrná obsazenost bytu (parametr, výchozí 2,3). Alternativně podíl budov v části obce
+× `poc_obyv` z ZABAGED.
+
+## 4. Algoritmy
+
+### 4.1 Zátopa za hrází, čára zatopených ploch a objemů (H–A–V)
+
+**Problém:** daná osa hráze a kóta koruny → které buňky DMR jsou pod hladinou a zároveň
+**hydraulicky spojeny** s nádrží (nesmí se zaplavit sníženiny za hřebenem ani území pod hrází).
+
+**Zvolená metoda – „minimax priority-flood“.** Odvozeno z rodiny algoritmů pro vyplňování
+bezodtokých sníženin (Soille & Gratin 1994; Planchon & Darboux 2002; Wang & Liu 2006;
+**Barnes, Lehman & Mulla 2014 – Priority-Flood**). Hráz se rasterizuje (supercover,
+Amanatides & Woo 1987) jako nepropustná bariéra, ze semínka nad hrází se šíří prioritní fronta
+s klíčem
+
+    L(soused) = max(z(soused), L(aktuální))
+
+což je nejnižší hladina, při které je buňka spojena se semínkem (minimax cesta). Protože fronta
+vydává buňky v neklesajícím pořadí L, jediný průchod O(N log N) dá:
+
+- zátopu pro **libovolnou** hladinu: `{c : L(c) ≤ h}` – posuvník hladiny v UI je okamžitý;
+- **celou čáru H–A–V** prefixovými součty: `A(h) = n(h)·a`, `V(h) = (n(h)·h − Σz)·a`;
+- **přelivnou úroveň**: první L, při které fronta dosáhne terénu níže než pata hráze
+  (obtékání hráze, nezavázaný konec, sedlo do sousedního údolí) → maximální využitelná hladina
+  a místo přelivu;
+- **dotyk okraje výpočetní oblasti** → oblast se automaticky zvětší (načtou se další dlaždice).
+
+Strana nádrže se určí automaticky: na straně pod hrází voda „uteče“ pod úroveň paty téměř
+okamžitě, na straně nádrže až při vysoké hladině.
+
+Validace (`npm run validate`, DIBAVOD A05, plochy a objemy mezi kótami zásobního a
+ovladatelného retenčního prostoru, DMR 4G 5 m):
+
+| nádrž | plocha (DMR / oficiální) | objem mezi kótami (DMR / oficiální) |
+|---|---|---|
+| Hracholusky | 383,7 / 392 ha (−2,1 %); 400,2 / 410,4 ha (−2,5 %) | 2,35 / 2,41 mil. m³ (−2,4 %) |
+| Les Království | 74,8 / 77,2 ha (−3,2 %) | 4,54 / 4,52 mil. m³ (+0,5 %) |
+| Hamry | 63,0 / 65,7 ha (−4,2 %) | 1,13 / 1,16 mil. m³ (−2,0 %) |
+| Pastviny | 69,3 / 81 ha (−14,5 %) | 1,30 / 1,25 mil. m³ (+3,7 %) |
+| Chřibská | 13,1 / 13,1 ha (−0,4 %) | 0,208 / 0,220 mil. m³ (−5,4 %) |
+
+U Žlutic, Lučiny a Římova validace selhala na tom, že DMR obsahuje bezpečnostní přeliv
+(voda nad jeho přelivnou hranou fyzikálně odtéká), případně ZABAGED vrátil jinou linii než hráz.
+Analytický test (údolí `z = z0 + 0.01·y + 0.1·|x|`, `A = 1000 d²`, `V = 1000 d³/3`) vychází s chybou < 3 %.
+
+**Alternativy, které nebyly zvoleny:**
+- prosté prahování `z < h` + souvislá komponenta (flood fill) – nutno opakovat pro každou hladinu;
+- výpočet z vrstevnic (planimetrování ploch mezi vrstevnicemi, lichoběžníkové/kuželové pravidlo
+  objemu) – klasická metoda projekce nádrží (ČSN 75 2410), s DMR zbytečně hrubá;
+- TIN (Delaunay) a přesné řezy trojúhelníků – přesnější pro malé nádrže, výrazně složitější.
+
+### 4.2 Plnění nádrže
+
+Denní bilance `dV/dt = Q_přítok − Q_odtok − E·A(h)`, přítok = denní řada analogové stanice
+×(A_profil/A_stanice), odtok = MZP, výpar z hladiny 500–700 mm/rok se sezónním rozložením.
+Simuluje se start v každém měsíci celé řady (1991–2025) → rozdělení doby plnění
+(medián, 90% kvantil, extrémy). Rychlý odhad: `t = V / (Qa − MZP)`.
+
+### 4.3 Protržení hráze
+
+**a) Parametry průlomu (empirické regrese z databází historických porušení):**
+- **Froehlich (2008)** – průměrná šířka `B = 0.27·Ko·Vw^0.32·hb^0.04`, doba vzniku
+  `tf = 63.2·√(Vw/(g·hb²))`, Ko = 1,3 přelití / 1,0 vnitřní eroze; sklon stěn 1:1 / 1:0,7.
+- MacDonald & Langridge-Monopolis (1984), Von Thun & Gillette (1990), Xu & Zhang (2009);
+  přehled a nejistoty: Wahl (1998, USBR DSO-98-004), Wahl (2004).
+- **Kulminační průtok** (kontrola): Froehlich 1995 `Qp = 0.607·Vw^0.295·hw^1.24`;
+  MacDonald & L.-M. 1984 `Qp = 1.154·(Vw·hw)^0.412`; USBR `Qp = 19.1·hw^1.85`;
+  Webby 1996 `Qp = 0.0443·√g·Vw^0.367·hw^1.40`; Froehlich 2016 (nelineární modely, 41 případů).
+- Betonové tížné hráze: okamžité (blokové) porušení – celá šířka nebo bloky během minut.
+
+**b) Hydrogram výtoku:** Fread (DAMBRK 1984, BREACH 1988) – průlom jako lichoběžníkový
+přeliv s časově rostoucí šířkou a klesajícím dnem, spřažený s bilancí nádrže přes čáru H–A–V:
+`Q = 1.7·b·(H−zb)^1.5 + 1.35·z·(H−zb)^2.5`. Implementováno (`breachHydrograph`) pro kontrolu.
+
+**c) Šíření vlny – 2D model.** Hierarchie metod:
+
+| metoda | rovnice | vhodnost | výkon |
+|---|---|---|---|
+| analytické | Ritter (1892) suché dno, Stoker (1957) mokré dno | verifikace | okamžité |
+| 1D Saint-Venant | DAMBRK, HEC-RAS 1D, MIKE 11 | hluboká údolí, dlouhé úseky; potřeba příčných profilů | rychlé |
+| **2D „local inertial“** | Bates et al. 2010; de Almeida et al. 2012 (LISFLOOD-FP) | rozlivy v nivách, raster DMR bez síťování; podceňuje nadkritické proudění v blízkosti průlomu | **velmi rychlé, ideální pro JS/GPU** |
+| 2D plné SWE – konečné objemy | Godunov + HLL/HLLC (Toro 2001), hydrostatická rekonstrukce (Audusse et al. 2004), Kurganov & Petrova (2007) | referenční pro dam-break (rázy, nadkritické proudění) | 3–10× dražší |
+| celulární automaty | WCA2D (Guidolin et al. 2016), CADDIES | rychlé odhady rozlivu | rychlé, méně fyzikální |
+| GPU 2D SWE | Brodtkorb et al. 2012; HiPIMS (Xia et al. 2019); TRITON (Morales-Hernández et al. 2021) | velké oblasti v reálném čase | 50–100× CPU |
+
+**Zvoleno:** local inertial (LISFLOOD-FP) s θ-stabilizací (de Almeida), explicitně, CFL
+`Δt = 0.7·Δx/√(g·h_max)`, výpočet jen v obálce mokrých buněk. Nádrž je ve 2D modelu
+přímo jako voda nad terénem, hráz je vypálena do DMR a průlom snižuje korunu na patu během
+`tf` – hydrogram tedy vzniká fyzikálně (spřažení nádrž–průlom–údolí). Na mřížce 1000×1000
+(20 m) běží 2 h simulace v JS za ~10 s. Benchmarky pro další ověření: UK Environment Agency
+(Néelz & Pender 2013, test 5 „valley flooding“ a test 4), Malpasset 1959 (projekt CADAM).
+
+### 4.4 Okraj zátopy: vrstevnice vs. DMR
+
+**ZABAGED® Výškopis – Vrstevnice** (ČÚZK): 3D vrstevnice v základním intervalu 1 m (v rovinatém
+terénu doplňkové 0,5 m) **odvozené z DMR 5G** a generalizované pro kartografii. Dostupné
+jako ArcGIS REST/WFS/WMS s CORS (`ags.cuzk.gov.cz/arcgis/rest/services/ZABAGED_VRSTEVNICE`,
+pole `VYSKA`, `TYP_K`; kreslí se až do 1 : 10 000). Metadata ČÚZK výslovně uvádějí, že nejsou
+určeny pro analýzy terénu – k tomu má sloužit DMR 4G/5G.
+
+Pro zostření okraje nádrže proto vrstevnice **nepřinášejí novou informaci** (jsou to izočáry
+téhož DMR 5G, navíc vyhlazené a jen po 1 m – hladina nádrže obecně na celé metry nepadá).
+Lepší je postup, který vrstevnici „spočítá“ přímo pro libovolnou hladinu:
+1. zátopa (priority-flood) na hrubé mřížce 5 m určí, co je souvisle spojeno s nádrží;
+2. v obálce zátopy se načte DMR 5G v rozlišení 2 m (6,25× jemnější, ~3,4 mil. buněk
+   u 120 ha nádrže);
+3. jemné buňky pod hladinou se zatopí, pokud jejich hrubá buňka je zatopená nebo s ní
+   sousedí a jsou s jádrem nádrže spojené (flood-fill) – nezatopí se jiné prohlubně;
+4. **břehová čára** = izočára hloubky 0 metodou marching squares s lineární interpolací
+   mezi středy buněk (subpixelová přesnost, uzavřené lomené čáry).
+Zpřesnění se počítá jen pro zobrazení a sondu (H–A–V zůstává z 5 m mřížky); rozdíl plochy
+je obvykle do 1 % (Opava 25 m: +0,5 %, Pastviny: −0,1 % proti 5 m, A05 72 ha / model 72,6 ha).
+Vrstevnice ZABAGED jsou v aplikaci jako překryvná WMS vrstva pro vizuální kontrolu.
+
+### 4.5 Existující nádrže: objem vody a dno pro simulaci protržení
+
+Letecký laserový DMR (DMR 4G/5G) **neproniká vodou**: hladina existující nádrže je v něm
+plochá (resp. interpolovaná – rozptyl 1–3,5 m v úzkých údolích) na kótě v době skenování
+a dno chybí. Bez dna by 2D model pracoval jen s vodou nad touto hladinou.
+
+**Dohledané zdroje o dně a objemu:**
+
+| zdroj | obsah | dostupnost / použití |
+|---|---|---|
+| **DIBAVOD A05 – doplňující charakteristiky** | 186 velkých nádrží: kóty stálého nadržení, zásobního a ovladatelného retenčního prostoru, objemy prostorů, zatopené plochy, výška a délka hráze, typ hráze | open data, **použito** (`public/data/nadrze.json`, 141 nádrží s úplnými údaji) |
+| DIBAVOD A05 – polygony | 70 tis. nádrží a rybníků, u části `OBJEM`, `HLOUBKA`, kóty | open data; pro malé nádrže (zatím nevyužito) |
+| **ZABAGED** – přehradní hráz, vodní plocha | osa hráze, polygon hladiny při běžném stavu | ArcGIS REST s CORS, **použito** |
+| Manipulační řády VD (Povodí s. p.) | čára zatopených ploch a objemů (H–A–V) z batymetrie | nejsou otevřená data; na vyžádání u správce povodí |
+| Batymetrická měření Povodí / univerzit | echolot (ADCP, sonar) z člunu; např. měřicí člun Povodí Vltavy, datová sada ČZU pro program prevence zanášení nádrží (OPŽP), diplomové práce (Újezd, Strnad) | jednotlivé nádrže, většinou neveřejné rastry |
+| **GLOBathy** (Khazaei et al. 2022) | batymetrické rastry 1″ a křivky H–A–V pro 1,4 mil. jezer a nádrží (HydroLAKES), max. hloubka odhadnutá strojovým učením | open data (Figshare, NCAR, Google Earth Engine); vhodné jako nezávislá kontrola tvaru dna |
+| HydroLAKES (Messager et al. 2016), GRanD (Lehner et al. 2011) | objem, průměrná hloubka, výška hráze velkých nádrží | open data, globální, hrubší |
+
+**Zvolený postup – syntetická batymetrie kalibrovaná na oficiální objem**
+(`src/core/bathymetry.js`, `src/core/existingDam.js`):
+1. osa hráze ze ZABAGED u souřadnic nádrže z A05, vodní plocha ze ZABAGED (polygon u hráze,
+   jehož hladina v DMR leží v rozsahu kót nádrže – vylučuje řeku pod hrází);
+2. polygon hladiny se v DMR „zarovná“ na medián hladiny `zs` (odstraní interpolační hřbety);
+3. zátopa nad DMR do `zs + 2 m` → maska vodní plochy (jen souvislá část s hrází);
+4. hloubka `d = Dd·(1 − ℓ/ℓmax)^a·min(1, δ/W(ℓ))^b`, kde ℓ je geodetická vzdálenost od hráze
+   uvnitř vodní plochy, δ vzdálenost od břehu, W(ℓ) polovina šířky v daném příčném pásu,
+   `Dd = zs − (koruna − výška hráze)`, `a = 1` (dno údolí klesá k hrázi lineárně);
+5. exponent tvaru příčného řezu `b` se dopočte bisekcí tak, aby objem při kótě zásobního
+   prostoru odpovídal A05 (stálé nadržení + zásobní prostor); když to nejde, upraví se `Dd`;
+6. dno se do DMR vloží jako „záplata“ (`DemProvider.patches`) – použije ji zátopa i 2D model;
+   hladinu omezuje přeliv zjištěný v DMR (bezpečnostní přeliv); pod tělesem hráze se pro
+   průlom předpokládá údolí ve tvaru V od dna u paty ke koruně v místech zavázání.
+
+Podobné principy (hloubka z tvaru plochy a vzdálenosti od břehu) používají Hollister et al.
+(2011) a GLOBathy; novinkou je kalibrace na oficiální objem a podélný sklon k hrázi.
+
+**Ověření** (`node tools/existing-dams.mjs`): kalibruje se jen objem při kótě zásobního
+prostoru; plocha při téže kótě a objem při kótě ovladatelného retenčního prostoru
+(celkový objem A05) jsou nezávislé kontroly.
+
+| nádrž | typ hráze | plocha model / A05 | V(kóta ovl.) model / A05 |
+|---|---|---|---|
+| Hracholusky | zemní | 386,1 / 392 ha (−1,5 %) | 41,87 / 41,92 mil. m³ (−0,1 %) |
+| Pastviny | zděná tížná | 72,6 / 72 ha (+0,9 %) | 8,73 / 8,77 (−0,5 %) |
+| Les Království | zděná tížná | 39,5 / 41,6 ha (−5,1 %) | 7,79 / 7,98 (−2,3 %) |
+| Hamry | zemní | 40,3 / 42,3 ha (−4,7 %) | 2,50 / 2,50 (+0,1 %) |
+| Seč | zděná tížná | 164,4 / 166,8 ha (−1,4 %) | – (přeliv v DMR pod kótou) |
+| Tatrovice | zemní | 22,7 / 22,8 ha (−0,4 %) | 1,56 / 1,56 (−0,4 %) |
+| Husinec | zděná tížná | 37,1 / 38,6 ha (−3,7 %) | – |
+| Morávka | zemní | 51,9 / 54,1 ha (−4,0 %) | 10,70 / 10,65 (+0,5 %) |
+| Bedřichov | zděná tížná | 37,1 / 37,4 ha (−0,7 %) | 1,98 / 1,98 (−0,1 %) |
+| Souš | zemní | 64,9 / 68,0 ha (−4,6 %) | 6,36 / 6,35 (+0,2 %) |
+| Mšeno | zděná tížná | 27,5 / 34,8 ha (**−21 %**) | – |
+
+Celkový objem tedy sedí; **rozložení vody v nádrži (a tím tvar hydrogramu v první fázi) je
+odhad** – kde je k dispozici čára objemů z manipulačního řádu nebo batymetrie, je třeba ji
+použít místo modelu.
+
+**Česká praxe:** pro vodní díla kategorie I–III se zpracovává **„zvláštní povodeň“**
+(vodní zákon č. 254/2001 Sb.; vyhláška č. 590/2002 Sb.; ČSN 75 2935 Posuzování
+bezpečnosti vodních děl při povodních) – výsledkem jsou mapy rozlivu, hloubek a časů příchodu
+vlny, tedy přesně výstupy této aplikace (zde jen orientačně).
+
+## 5. Literatura
+
+- Khazaei B., Read L. K., Casali M., Sampson K. M., Yates D. N. (2022): GLOBathy, the global lakes bathymetry dataset. *Scientific Data* 9, 36. doi:10.1038/s41597-022-01132-9
+- Messager M. L. et al. (2016): Estimating the volume and age of water stored in global lakes using a geo-statistical approach (HydroLAKES). *Nature Communications* 7, 13603.
+- Lehner B. et al. (2011): High-resolution mapping of the world's reservoirs and dams for sustainable river-flow management (GRanD). *Frontiers in Ecology and the Environment* 9(9), 494–502.
+- Hollister J. W., Milstead W. B., Urrutia M. A. (2011): Predicting maximum lake depth from surrounding topography. *PLoS ONE* 6(9), e25764.
+- ČÚZK (2022): ZABAGED® Výškopis – Vrstevnice, technická zpráva. https://geoportal.cuzk.gov.cz/Dokumenty/TECHNICKA_ZPRAVA_ZABAGED-Vyskopis-Vrstevnice.pdf
+- Lorensen W. E., Cline H. E. (1987): Marching cubes: a high resolution 3D surface construction algorithm. *SIGGRAPH Computer Graphics* 21(4), 163–169.
+- Strahler A. N. (1957): Quantitative analysis of watershed geomorphology. *Transactions AGU* 38(6), 913–920.
+
+- Amanatides, J., Woo, A. (1987): A fast voxel traversal algorithm for ray tracing. Eurographics '87.
+- Audusse, E. et al. (2004): A fast and stable well-balanced scheme with hydrostatic reconstruction for shallow water flows. SIAM J. Sci. Comput. 25(6).
+- Barnes, R., Lehman, C., Mulla, D. (2014): Priority-Flood: An optimal depression-filling and watershed-labeling algorithm for digital elevation models. Computers & Geosciences 62, 117–127. doi:10.1016/j.cageo.2013.04.024
+- Bates, P. D., Horritt, M. S., Fewtrell, T. J. (2010): A simple inertial formulation of the shallow water equations for efficient two-dimensional flood inundation modelling. J. Hydrol. 387, 33–45.
+- Brodtkorb, A. R., Sætra, M. L., Altinakar, M. (2012): Efficient shallow water simulations on GPUs. Computers & Fluids 55.
+- de Almeida, G. A. M., Bates, P., Freer, J. E., Souvignet, M. (2012): Improving the stability of a simple formulation of the shallow water equations for 2-D flood modeling. Water Resour. Res. 48, W05528.
+- Fread, D. L. (1984): DAMBRK: The NWS Dam-Break Flood Forecasting Model. NOAA/NWS.
+- Fread, D. L. (1988): BREACH: An Erosion Model for Earthen Dam Failures. NOAA/NWS.
+- Froehlich, D. C. (1995): Peak outflow from breached embankment dam. J. Water Resour. Plann. Manage. 121(1).
+- Froehlich, D. C. (2008): Embankment dam breach parameters and their uncertainties. J. Hydraul. Eng. 134(12).
+- Froehlich, D. C. (2016): Predicting peak discharge from gradually breached embankment dam. J. Hydrol. Eng. 21(11). doi:10.1061/(ASCE)HE.1943-5584.0001424
+- Guidolin, M. et al. (2016): A weighted cellular automata 2D inundation model for rapid flood analysis. Environ. Model. Softw. 84.
+- Kurganov, A., Petrova, G. (2007): A second-order well-balanced positivity preserving central-upwind scheme for the Saint-Venant system. Commun. Math. Sci. 5(1).
+- MacDonald, T. C., Langridge-Monopolis, J. (1984): Breaching characteristics of dam failures. J. Hydraul. Eng. 110(5).
+- Morales-Hernández, M. et al. (2021): TRITON: A multi-GPU open source 2D hydrodynamic flood model. Environ. Model. Softw. 141.
+- Néelz, S., Pender, G. (2013): Benchmarking the latest generation of 2D hydraulic modelling packages. Environment Agency, SC120002.
+- Planchon, O., Darboux, F. (2002): A fast, simple and versatile algorithm to fill the depressions of digital elevation models. Catena 46, 159–176.
+- Ritter, A. (1892): Die Fortpflanzung der Wasserwellen. Z. Verein Deutscher Ingenieure 36.
+- Soille, P., Gratin, C. (1994): An efficient algorithm for drainage network extraction on DEMs. J. Visual Commun. Image Represent. 5(2).
+- Stoker, J. J. (1957): Water Waves. Interscience.
+- Stocks, M., Stocks, R., Lu, B., Cheng, C., Blakers, A. (2021): Global atlas of closed-loop pumped hydro energy storage. Joule 5(1) – automatické vyhledávání profilů nádrží z DMR.
+- Toro, E. F. (2001): Shock-Capturing Methods for Free-Surface Shallow Flows. Wiley.
+- Wahl, T. L. (1998): Prediction of Embankment Dam Breach Parameters – A Literature Review and Needs Assessment. USBR DSO-98-004.
+- Wahl, T. L. (2004): Uncertainty of predictions of embankment dam breach parameters. J. Hydraul. Eng. 130(5).
+- Wang, L., Liu, H. (2006): An efficient method for identifying and filling surface depressions in DEMs. Int. J. Geogr. Inf. Sci. 20(2).
+- Webby, M. G. (1996): Discussion of „Peak outflow from breached embankment dam“. J. Water Resour. Plann. Manage. 122(4).
+- Xia, X. et al. (2019): A new numerical scheme for HiPIMS. Environ. Model. Softw.
+- Xu, Y., Zhang, L. M. (2009): Breaching parameters for earth and rockfill dams. J. Geotech. Geoenviron. Eng. 135(12).
+- ČSN 75 1400 Hydrologické údaje povrchových vod; ČSN 75 2410 Malé vodní nádrže; ČSN 75 2935 Posuzování bezpečnosti vodních děl při povodních.
+- Nařízení vlády č. 401/2015 Sb. (minimální zůstatkový průtok); zákon č. 254/2001 Sb. (vodní zákon).
+- MZe: Generel lokalit pro akumulaci povrchových vod (2011, aktualizace 2020); VÚV TGM – socioekonomické dopady LAPV (heis.vuv.cz).

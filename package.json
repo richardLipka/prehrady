@@ -1,0 +1,23 @@
+{
+  "name": "prehrady-cr",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vizualizace a výpočet hypotetických přehrad v ČR: zátopa, objem, plnění, protržení hráze",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "node --test \"test/**/*.test.js\"",
+    "validate": "node tools/validate-reservoirs.mjs",
+    "prepare-data": "python tools/prepare_data.py",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "leaflet": "^1.9.4",
+    "proj4": "^2.15.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

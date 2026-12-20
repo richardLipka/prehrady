@@ -1,0 +1,135 @@
+// Analýza hypotetické přehrady z příkazové řádky (stejné jádro jako webová aplikace).
+//
+//   node tools/analyze.mjs --obec "Nové Heřminovy" --tok Opava --vyska 25 [--pulka 500]
+//        [--lon 17.55 --lat 49.98] [--posun 0] [--res 5] [--protrzeni] [--hodin 3]
+//
+// Hráz se umístí kolmo na tok (ZABAGED) v bodě toku nejbližším zadanému bodu
+// (jinak středu obce), --posun posune profil po toku [m] (+ po směru digitalizace).
+
+import { readFile } from 'node:fs/promises';
+import { DemProvider } from '../src/data/demProvider.js';
+import { queryLayer } from '../src/data/cuzkVector.js';
+import { computeReservoirAuto } from '../src/core/autoReservoir.js';
+import { atLevel, depthAt } from '../src/core/reservoir.js';
+import { toJtsk, toWgs } from '../src/core/crs.js';
+import { floodedBuildings, estimatePeople, areaByMunicipality, summarizeBuildings, ZPUSOB_VYUZITI } from '../src/core/impacts.js';
+import { setDataLoader, loadStations, watershedAt, siteArea, loadDaily } from '../src/data/hydro.js';
+import { pickAnalogStations, transferCharacteristics, mzp, fillDaysFromMean, fillingStatistics } from '../src/core/inflow.js';
+import { setupDamBreak } from '../src/core/damBreak.js';
+import { cachedFetchBytes } from './nodeFetch.mjs';
+
+const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, arr) => {
+  if (a.startsWith('--')) acc.push([a.slice(2), arr[i + 1] && !arr[i + 1].startsWith('--') ? arr[i + 1] : true]);
+  return acc;
+}, []));
+const H = Number(args.vyska ?? 20), half = Number(args.pulka ?? 600), res = Number(args.res ?? 5);
+
+setDataLoader(async (url) => JSON.parse(await readFile(new URL('../public' + url, import.meta.url), 'utf-8')));
+const dem = new DemProvider({ fetchBytes: cachedFetchBytes, maxTilesInMemory: 96 });
+const fmt = (v, d = 0) => v.toLocaleString('cs-CZ', { maximumFractionDigits: d, minimumFractionDigits: d });
+
+// 1) poloha
+let ref;
+if (args.lon) ref = toJtsk(Number(args.lon), Number(args.lat));
+else {
+  const ob = await queryLayer('obec', [-905000, -1228000, -431000, -935000], { where: `nazev='${args.obec}'` });
+  if (!ob.features.length) throw new Error('obec nenalezena');
+  const ring = ob.features[0].geometry.coordinates[0];
+  ref = [ring.reduce((s, p) => s + p[0], 0) / ring.length, ring.reduce((s, p) => s + p[1], 0) / ring.length];
+}
+const rivers = await queryLayer('vodniTok', [ref[0] - 4000, ref[1] - 4000, ref[0] + 4000, ref[1] + 4000], args.tok ? { where: `jmeno='${args.tok}'` } : {});
+let best = null;
+for (const f of rivers.features) {
+  const parts = f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : [f.geometry.coordinates];
+  for (const p of parts) for (let i = 0; i < p.length - 1; i++) {
+    const d = Math.hypot(p[i][0] - ref[0], p[i][1] - ref[1]);
+    if (!best || d < best.d) best = { d, p, i };
+  }
+}
+if (!best) throw new Error('tok nenalezen');
+// posun po toku
+let { p, i } = best, shift = Number(args.posun ?? 0);
+let pt = p[i];
+while (shift > 0 && i < p.length - 1) { const L = Math.hypot(p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]); if (L > shift) { pt = [p[i][0] + (p[i + 1][0] - p[i][0]) * shift / L, p[i][1] + (p[i + 1][1] - p[i][1]) * shift / L]; break; } shift -= L; i++; pt = p[i]; }
+const j = Math.min(i + 1, p.length - 1), k = j === i ? i - 1 : i;
+const dir = [p[j][0] - p[k][0], p[j][1] - p[k][1]], dl = Math.hypot(...dir);
+const nrm = [-dir[1] / dl, dir[0] / dl];
+const damLine = [[pt[0] - nrm[0] * half, pt[1] - nrm[1] * half], [pt[0] + nrm[0] * half, pt[1] + nrm[1] * half]];
+const [lon, lat] = toWgs(...pt);
+console.log(`Osa hráze (lat,lon): ${JSON.stringify(damLine.map((q) => toWgs(...q).reverse().map((v) => +v.toFixed(6))))}`);
+console.log(`Profil hráze: ${lat.toFixed(5)} N, ${lon.toFixed(5)} E (S-JTSK ${pt.map((v) => v.toFixed(0)).join(', ')}), tok ${args.tok ?? '?'}`);
+
+// 2) zátopa
+const t0 = Date.now();
+const r = await computeReservoirAuto(dem, damLine, { res, damHeight: H, onStatus: (s) => process.stderr.write(`\r  ${s}`.padEnd(70)) });
+process.stderr.write('\n');
+const level = Math.min(r.crestLevel - 1.5, r.maxLevel); // hladina 1,5 m pod korunou (bezpečnostní převýšení)
+const at = atLevel(r.curve, level);
+console.log(`\nPata hráze ${fmt(r.zFoot, 1)} m n. m., koruna ${fmt(r.crestLevel, 1)}, provozní hladina ${fmt(level, 1)}`);
+console.log(`Hráz: délka v koruně ${fmt(r.dam.crestLength)} m, max. výška ${fmt(r.dam.maxHeight, 1)} m, objem sypané hráze ~${fmt(r.dam.fillVolume / 1e6, 2)} mil. m³, zavázání L/P: ${r.dam.leftTied ? 'ano' : 'NE'}/${r.dam.rightTied ? 'ano' : 'NE'}`);
+if (r.spill) console.log(`! Přeliv / obtékání při hladině ${fmt(r.spill.level, 2)} m n. m. u bodu ${toWgs(...r.spill.xy).map((v) => v.toFixed(5)).reverse().join(' N, ')} E`);
+console.log(`Nádrž: plocha ${fmt(at.area / 1e4, 1)} ha, objem ${fmt(at.volume / 1e6, 2)} mil. m³ (výpočet ${((Date.now() - t0) / 1000).toFixed(1)} s, DMR ${r.grid.res} m, ${fmt(r.grid.width * r.grid.height / 1e6, 1)} M buněk${r.complete ? '' : ', NEÚPLNÉ'})`);
+console.log('\nČára zatopených ploch a objemů:\n  hladina [m n. m.]   plocha [ha]   objem [mil. m³]');
+const stepH = Math.max(1, Math.round(H / 10));
+for (let q = 0; q < r.curve.h.length; q++) {
+  const hh = r.curve.h[q];
+  if (Math.abs((hh - r.curve.h[0]) % stepH) < 1e-6 || q === r.curve.h.length - 1)
+    console.log(`  ${fmt(hh, 2).padStart(10)}   ${fmt(r.curve.area[q] / 1e4, 1).padStart(12)}   ${fmt(r.curve.volume[q] / 1e6, 3).padStart(14)}`);
+}
+
+// 3) dopady zátopy
+const d = depthAt(r, level);
+const [cA, rA, cB, rB] = d.cellBBox;
+const g = r.grid;
+const fbbox = [g.xmin + cA * g.res, g.ymax - (rB + 1) * g.res, g.xmin + (cB + 1) * g.res, g.ymax - rA * g.res];
+const [bud, obce] = await Promise.all([queryLayer('stavebniObjekt', fbbox), queryLayer('obec', fbbox)]);
+const fl = floodedBuildings(bud, g, d.depth);
+const ppl = estimatePeople(fl);
+const sum = summarizeBuildings(fl);
+console.log(`\nZatopené budovy (RÚIAN): ${fl.length}, z toho obytných bytů ${ppl.dwellings} → odhad ${ppl.people} obyvatel`);
+for (const [kod, n] of Object.entries(sum.byUse).sort((a, b) => b[1] - a[1]).slice(0, 8)) console.log(`  ${String(n).padStart(5)} × ${ZPUSOB_VYUZITI[kod] ?? kod}`);
+console.log('Zatopená plocha v obcích:');
+for (const o of areaByMunicipality(obce, g, d.depth)) console.log(`  ${o.nazev.padEnd(28)} ${fmt(o.area / 1e4, 1).padStart(8)} ha`);
+
+// 4) přítok a plnění
+const ws = await watershedAt(...pt);
+const A = siteArea(ws);
+if (A) {
+  console.log(`\nPovodí (ČHMÚ, ${ws.chp}, ${ws.tok}): plocha k profilu ~${fmt(A.est, 1)} km² (${fmt(A.min, 1)}–${fmt(A.max, 1)})`);
+  const st = await loadStations();
+  const an = pickAnalogStations(st, { lon, lat, area: A.est, stream: args.tok });
+  const s0 = an[0];
+  const ch = transferCharacteristics(s0, A.est);
+  const qmzp = mzp(ch.mdenni);
+  console.log(`Analogová stanice: ${s0.nazev} (${s0.tok}), A = ${fmt(s0.plocha, 1)} km², Qa = ${s0.qa} m³/s, vzdálenost ${fmt(s0.distKm, 1)} km`);
+  console.log(`Přenesený Qa v profilu: ${fmt(ch.qa, 3)} m³/s, MZP ≈ ${fmt(qmzp, 3)} m³/s`);
+  console.log(`Doba plnění z průměru: ${fmt(fillDaysFromMean(at.volume, ch.qa, qmzp))} dní`);
+  try {
+    const series = await loadDaily(s0.id);
+    const areaOf = (V) => { const { h, volume, area } = r.curve; let q = 0; while (q < volume.length - 1 && volume[q] < V) q++; return area[q]; };
+    const fs = fillingStatistics({ series, scale: ch.ratio, target: at.volume, areaOf, release: qmzp, evapMm: 600 });
+    console.log(`Simulace plnění (denní řada ${series.start}+, ${fs.runs} startů po měsících): medián ${fs.median} dní, 90 % do ${fs.p90} dní, rozsah ${fs.min}–${fs.max} dní; nenaplněno: ${fs.runs - fs.filled}`);
+  } catch (e) { console.log('Denní řada nedostupná:', e.message); }
+}
+
+// 5) protržení hráze
+if (args.protrzeni) {
+  const hours = Number(args.hodin ?? 3);
+  const sb = await setupDamBreak(dem, r, { level, damLine, res: Number(args.res2d ?? 20), downstreamKm: Number(args.km ?? 12), onStatus: (s) => process.stderr.write(`\r  ${s}`.padEnd(70)) });
+  process.stderr.write('\n');
+  console.log(`\nProtržení (Froehlich 2008): šířka průlomu ~${fmt(sb.breach.avgWidth)} m, doba vzniku ${fmt(sb.breach.failureTime / 60)} min, Vw = ${fmt(sb.Vw / 1e6, 2)} mil. m³, hb = ${fmt(sb.hb, 1)} m`);
+  console.log('Regresní odhady kulminace:', Object.entries(sb.peakEstimates).map(([k, v]) => `${k}: ${fmt(v)} m³/s`).join('; '));
+  const t1 = Date.now();
+  for (const tt of sb.solver.run(hours * 3600, 900)) process.stderr.write(`\r  simulace ${fmt(tt / 60)} min, ${((Date.now() - t1) / 1000).toFixed(0)} s výpočtu`.padEnd(70));
+  process.stderr.write('\n');
+  const s = sb.solver, G = sb.grid;
+  let wet = 0;
+  const hmaxD = new Float32Array(s.hmax.length).fill(NaN);
+  for (let q = 0; q < s.hmax.length; q++) if (s.hmax[q] > 0.05 && !s.initialWet[q]) { wet++; hmaxD[q] = s.hmax[q]; }
+  console.log(`2D model ${G.width}×${G.height} buněk à ${G.res} m: zaplaveno pod hrází ${fmt(wet * G.cellArea / 1e6, 2)} km², odteklo z oblasti ${fmt(s.outflowVolume / 1e6, 2)} mil. m³, výpočet ${((Date.now() - t1) / 1000).toFixed(0)} s`);
+  const ob2 = await queryLayer('obec', G.bbox);
+  for (const o of areaByMunicipality(ob2, G, hmaxD).slice(0, 10)) {
+    // nejdřívější příchod vlny v obci
+    console.log(`  ${o.nazev.padEnd(28)} zasaženo ${fmt(o.area / 1e4, 1).padStart(8)} ha`);
+  }
+}

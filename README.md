@@ -1,6 +1,6 @@
 # Přehrady ČR – zátopa, plnění a protržení hráze
 
-Webová aplikace (čistý JavaScript v prohlížeči) pro vizualizaci hypotetických přehrad v České
+Webová aplikace (React + Leaflet, vše běží v prohlížeči) pro vizualizaci hypotetických přehrad v České
 republice z otevřených dat:
 
 1. **Nakreslíte osu hráze** do mapy a zadáte výšku → aplikace stáhne digitální model reliéfu
@@ -64,3 +64,10 @@ DMR nezachycuje dno existujících vodních ploch, 2D model zanedbává konvekti
 parametry průlomu jsou empirické s velkou nejistotou (±50 % i více).
 
 Data © ČÚZK (CC BY 4.0), ČHMÚ, VÚV TGM (DIBAVOD), © přispěvatelé OpenStreetMap.
+
+## Autor a licence
+
+© 2026 [Richard Lipka](https://home.zcu.cz/~lipka/), Katedra informatiky a výpočetní techniky,
+Fakulta aplikovaných věd, Západočeská univerzita v Plzni. Zdrojový kód pod licencí
+[MIT](LICENSE); data podléhají licencím svých poskytovatelů (přehled v aplikaci, dialog
+„O aplikaci, zdroje dat a algoritmy“). Loga KIV a FAV jsou majetkem ZČU.

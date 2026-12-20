@@ -1,0 +1,1179 @@
+// Engine aplikace: Leaflet mapa, Web Worker, 3D, přehrávač a veškeré výpočty v hlavním vlákně.
+// Neobsahuje žádné formuláře – parametry čte ze store (P()), výsledky pro rozhraní zapisuje
+// do store a React komponenty (src/web/ui) je vykreslují. Akce volá rozhraní přes `engine.*`.
+import L from 'leaflet';
+import { toJtsk, toWgs } from '../core/crs.js';
+import { Grid } from '../core/grid.js';
+import { atLevel } from '../core/reservoir.js';
+import { queryLayer } from '../data/cuzkVector.js';
+import { floodedBuildings, estimatePeople, areaByMunicipality, summarizeBuildings, ZPUSOB_VYUZITI } from '../core/impacts.js';
+import { loadStations, watershedAt, siteArea, loadDaily, dailyAvailable } from '../data/hydro.js';
+import { cacheStats, clearTileCache } from '../data/tileCache.js';
+import { pickAnalogStations, transferCharacteristics, mzp, fillDaysFromMean, fillingStatistics, distKm } from '../core/inflow.js';
+import { renderGrid, canvasUrl, depthColor, timeColor, gridPixelMap, CanvasOverlay } from './overlay.js';
+import { DemProvider } from '../data/demProvider.js';
+import { profilePoints, analyzeDamProfile } from '../core/damProfile.js';
+import { findDamSegment, tributarySummary, flowAcross } from '../core/riverNet.js';
+import { loadNet, geomsInBBox, geomsOf } from '../data/riverData.js';
+import { refineFlood, shorelines } from '../core/shoreline.js';
+import { store, P, setStatus } from './store.js';
+
+export const fmt = (v, d = 0) => (v == null || !isFinite(v) ? '–' : v.toLocaleString('cs-CZ', { minimumFractionDigits: d, maximumFractionDigits: d }));
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const status = setStatus;
+const set = store.set;
+
+let map, layerCtl, worker, damLayer, hoverMk, riversLayer, riverRenderer, tribRenderer, shoreRenderer;
+const dem = new DemProvider({ maxTilesInMemory: 40 });
+const S = { pts: [], drawing: false, res: null, level: null, overlay: null, buildings: null, spillMarker: null, dambreak: null, probes: [], runId: 0 };
+
+// ================================================================ inicializace mapy
+function initMap(el) {
+  map = L.map(el, { zoomControl: true }).setView([49.8, 15.5], 8);
+  const cuzk = (svc) => `https://ags.cuzk.gov.cz/arcgis1/rest/services/${svc}/MapServer/tile/{z}/{y}/{x}`;
+  const base = {
+    'ČÚZK – Základní topografická mapa': L.tileLayer(cuzk('ZTM_WM'), { maxZoom: 19, attribution: '© ČÚZK' }),
+    'ČÚZK – Ortofoto': L.tileLayer(cuzk('ORTOFOTO_WM'), { maxZoom: 20, attribution: '© ČÚZK' }),
+    'OpenStreetMap': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© přispěvatelé OpenStreetMap' }),
+  };
+  base['ČÚZK – Základní topografická mapa'].addTo(map);
+  const hillshade = L.tileLayer.wms('https://ags.cuzk.gov.cz/arcgis2/services/dmr5g/ImageServer/WMSServer', {
+    layers: 'dmr5g:GrayscaleHillshade', format: 'image/png', transparent: true, opacity: 0.35, attribution: '© ČÚZK DMR 5G',
+  });
+  const waterWms = L.tileLayer.wms('https://ags.cuzk.gov.cz/arcgis/services/ZABAGED_POLOHOPIS/MapServer/WMSServer', {
+    layers: '12,50', format: 'image/png', transparent: true, version: '1.3.0', attribution: '© ČÚZK ZABAGED', minZoom: 11,
+  });
+  const contourWms = L.tileLayer.wms('https://ags.cuzk.gov.cz/arcgis/services/ZABAGED_VRSTEVNICE/MapServer/WMSServer', {
+    layers: '0', format: 'image/png', transparent: true, version: '1.3.0', attribution: '© ČÚZK ZABAGED', minZoom: 16, maxZoom: 20,
+  });
+  riversLayer = L.layerGroup();
+  const overlays = {
+    'Stínovaný reliéf DMR 5G': hillshade,
+    'Vodní toky DIBAVOD (od přiblížení 10)': riversLayer,
+    'Vodní síť ZABAGED – služba ČÚZK (od 11)': waterWms,
+    'Vrstevnice ZABAGED 1 m (od 16)': contourWms,
+  };
+  layerCtl = L.control.layers(base, overlays, { position: 'topleft' }).addTo(map);
+  map.createPane('trib').style.zIndex = 380;
+  map.createPane('rivers').style.zIndex = 370;
+  L.control.scale({ imperial: false, position: 'bottomright' }).addTo(map);
+  riverRenderer = L.canvas({ padding: 0.3, tolerance: 4, pane: 'rivers' });
+  tribRenderer = L.canvas({ padding: 0.3, tolerance: 4, pane: 'trib' });
+  shoreRenderer = L.canvas({ padding: 0.3 });
+  damLayer = L.layerGroup().addTo(map);
+  hoverMk = L.circleMarker([0, 0], { radius: 6, color: '#111', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false });
+
+  map.on('moveend', drawRivers);
+  map.on('overlayadd', (e) => { if (e.layer === riversLayer) drawRivers(); });
+  map.on('click', onMapClick);
+  map.on('dblclick', () => finishDrawing());
+  map.on('mousemove', onMapMove);
+  document.addEventListener('keydown', onKey);
+}
+
+// ================================================================ vodní toky DIBAVOD (místní data)
+const RV = { seq: 0, ll: new Map() };
+const riverMinOrder = (z) => (z >= 13 ? 1 : z >= 12 ? 2 : z >= 11 ? 3 : 4);
+async function drawRivers() {
+  if (!map.hasLayer(riversLayer)) return;
+  const seq = ++RV.seq, z = map.getZoom();
+  if (z < 10) { riversLayer.clearLayers(); return; }
+  const bbox = viewBBox5514(Infinity);
+  let net, geoms;
+  try { [net, geoms] = await Promise.all([loadNet(), geomsInBBox(bbox)]); } catch (e) { status('Vodní toky DIBAVOD nejsou k dispozici: ' + e.message, 'error'); return; }
+  if (seq !== RV.seq) return;
+  if (RV.ll.size > 150000) RV.ll.clear();
+  const mo = riverMinOrder(z), byTok = new Map();
+  for (const [sg, coords] of geoms) {
+    const so = net.strahler[sg];
+    if (so < mo) continue;
+    let ll = RV.ll.get(sg);
+    if (!ll) { ll = coords.map(([x, y]) => { const [lon, lat] = toWgs(x, y); return [lat, lon]; }); RV.ll.set(sg, ll); }
+    const t = net.tok[sg];
+    let g = byTok.get(t);
+    if (!g) byTok.set(t, (g = { parts: [], so: 0 }));
+    g.parts.push(ll); g.so = Math.max(g.so, so);
+  }
+  riversLayer.clearLayers();
+  for (const [t, g] of byTok) {
+    L.polyline(g.parts, { renderer: riverRenderer, color: '#1565c0', weight: 0.5 + g.so * 0.45, opacity: 0.8 })
+      .bindTooltip(`${esc(net.tokName[t] || 'bezejmenný tok')} · Strahlerův řád ${g.so}`, { sticky: true })
+      .addTo(riversLayer);
+  }
+}
+
+/** Obálka výřezu mapy v EPSG:5514 (nejvýš max metrů na stranu). */
+function viewBBox5514(max = 30000) {
+  const b = map.getBounds();
+  const pts = [b.getSouthWest(), b.getNorthEast(), b.getNorthWest(), b.getSouthEast()].map((p) => toJtsk(p.lng, p.lat));
+  let x0 = Math.min(...pts.map((p) => p[0])), x1 = Math.max(...pts.map((p) => p[0]));
+  let y0 = Math.min(...pts.map((p) => p[1])), y1 = Math.max(...pts.map((p) => p[1]));
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  if (x1 - x0 > max) { x0 = cx - max / 2; x1 = cx + max / 2; }
+  if (y1 - y0 > max) { y0 = cy - max / 2; y1 = cy + max / 2; }
+  return [x0, y0, x1, y1];
+}
+
+// ================================================================ kreslení hráze
+// Vrstvy hráze jsou neinteraktivní a dvojklik se detekuje i ručně (viz docs/02).
+const NOINT = { interactive: false, bubblingMouseEvents: false };
+function redrawDam(tmp) {
+  damLayer.clearLayers();
+  const pts = tmp ? [...S.pts, tmp] : S.pts;
+  if (pts.length > 1) L.polyline(pts, { color: '#c4312b', weight: 4, ...NOINT }).addTo(damLayer);
+  if (tmp && S.pts.length) L.polyline([S.pts[S.pts.length - 1], tmp], { color: '#c4312b', weight: 2, dashArray: '4 4', ...NOINT }).addTo(damLayer);
+  S.pts.forEach((p, i) => {
+    const mk = L.circleMarker(p, { radius: 4, color: '#c4312b', fillOpacity: 1, ...NOINT }).addTo(damLayer);
+    if (!S.existing && i > 0 && i < S.pts.length - 1) mk.bindTooltip(`lom ${i}`, { permanent: true, direction: 'right', className: 'vertex-tip', offset: [6, 0] });
+  });
+  set({ nPts: S.pts.length });
+  scheduleProfile(tmp);
+}
+function startDrawing() {
+  resetAll();
+  S.drawing = true; S.pts = []; S.lastClick = null; S.existing = null;
+  set({ drawing: true, tab: 'new' });
+  map.doubleClickZoom.disable();
+  map.getContainer().style.cursor = 'crosshair';
+  status('Kreslení hráze: klikejte napříč údolím, dvojklik nebo Enter ukončí.', 'info');
+  redrawDam();
+}
+function finishDrawing(cancel = false) {
+  if (!S.drawing) return;
+  S.drawing = false;
+  while (S.pts.length > 1 && map.latLngToContainerPoint(S.pts.at(-1)).distanceTo(map.latLngToContainerPoint(S.pts.at(-2))) < 6) S.pts.pop();
+  if (cancel || S.pts.length < 2) S.pts = [];
+  set({ drawing: false });
+  map.getContainer().style.cursor = S.probeMode ? 'help' : '';
+  setTimeout(() => map.doubleClickZoom.enable(), 300);
+  redrawDam();
+  status(S.pts.length >= 2 ? 'Hráz nakreslena – zkontrolujte profil a spočítejte zátopu.' : 'Kreslení zrušeno.', 'info');
+}
+function undoPoint() { if (S.drawing && S.pts.length) { S.pts.pop(); redrawDam(); } }
+function onMapClick(e) {
+  if (S.drawing) {
+    const t = performance.now(), p = e.containerPoint;
+    if (S.lastClick && t - S.lastClick.t < 450 && p.distanceTo(S.lastClick.p) < 8) { S.lastClick = null; finishDrawing(); return; }
+    S.lastClick = { t, p };
+    S.pts.push(e.latlng);
+    redrawDam();
+    return;
+  }
+  if (S.probeMode) addProbe(e.latlng);
+}
+let probePending = null;
+function onMapMove(e) {
+  if (S.drawing) { if (S.pts.length) redrawDam(e.latlng); return; }
+  if (!probePending) requestAnimationFrame(() => { const ll = probePending; probePending = null; set({ probeHtml: probeAt(ll).html }); });
+  probePending = e.latlng;
+}
+function onKey(e) {
+  const typing = e.target.closest?.('input,select,textarea');
+  if (S.drawing && !typing) {
+    if (e.key === 'Enter') finishDrawing();
+    else if (e.key === 'Escape') finishDrawing(true);
+    else if (e.key === 'Backspace') { undoPoint(); e.preventDefault(); }
+    return;
+  }
+  if (e.code === 'Space' && store.get().player.visible && !/INPUT|SELECT|TEXTAREA|BUTTON/.test(document.activeElement?.tagName)) { e.preventDefault(); togglePlayback(); }
+  if (e.key === 'Escape' && store.get().v3.open) close3D();
+}
+function clearDam() { finishDrawing(true); S.pts = []; redrawDam(); resetAll(); status('Hráz smazána.'); }
+
+// ================================================================ profil terénu pod osou
+let profSeq = 0, profPending = null, profBusy = false;
+function scheduleProfile(tmp) { profPending = { tmp }; if (!profBusy) runProfile(); }
+async function runProfile() {
+  profBusy = true;
+  while (profPending) {
+    const { tmp } = profPending; profPending = null;
+    const ll = tmp ? [...S.pts, tmp] : S.pts;
+    if (ll.length < 2 || S.existing) { if (store.get().profile) set({ profile: null }); continue; }
+    const seq = ++profSeq;
+    const line = ll.map((p) => toJtsk(p.lng, p.lat));
+    const res = Math.max(2, +P().res);
+    const prof = profilePoints(line, res, 800);
+    try {
+      const z = await dem.sampleAt(prof, res);
+      if (seq !== profSeq) continue;
+      prof.forEach((p, i) => { p.z = z[i]; });
+      const an = analyzeDamProfile(line, prof, { damHeight: +P().height, freeboard: +P().freeboard });
+      set({ profile: { prof, an, fixed: tmp ? an.vertices[S.pts.length - 1]?.s ?? null : null } });
+    } catch (err) {
+      set({ profile: { error: 'Profil se nepodařilo načíst: ' + err.message } });
+    }
+  }
+  profBusy = false;
+}
+function hoverProfile(pt) {
+  if (!pt) { hoverMk.remove(); return; }
+  hoverMk.setLatLng(toWgs(pt.x, pt.y).reverse()).addTo(map);
+}
+
+// ================================================================ worker a úplný reset
+function initWorker() {
+  worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = (e) => {
+    const m = e.data;
+    if (m.run != null && m.run !== S.runId) return; // zpráva k předchozí hrázi
+    if (m.type === 'status') status(m.msg, 'busy');
+    else if (m.type === 'error') {
+      status('Chyba: ' + m.msg, 'error');
+      set({ computing: false, existingPending: false });
+      setBreakState(S.dambreak?.grid ? 'paused' : 'idle');
+    } else if (m.type === 'reservoir') onReservoir(m);
+    else if (m.type === 'dambreak-init') onBreakInit(m);
+    else if (m.type === 'frame') onFrame(m);
+    else if (m.type === 'dambreak-done') onBreakDone(m);
+    else if (m.type === 'dambreak-paused') onBreakPaused(m);
+    else if (m.type === 'dambreak-reset') onBreakReset();
+    else if (m.type === 'progress') set({ breakT: { t: m.t, tEnd: m.tEnd, wall: m.wallMs } });
+  };
+}
+
+/**
+ * Úplný reset při nové hrázi: zahodí výsledky, vrstvy, simulaci, 3D, sondy a ve workeru
+ * nádrž i syntetické dno. Nové číslo běhu zneplatní běžící asynchronní úlohy.
+ */
+function resetAll() {
+  S.runId++;
+  worker.postMessage({ type: 'clear', run: S.runId });
+  clearTimeout(sharpTimer); sharpSeq++; clearTimeout(V3.timer); renderPending = false;
+  if (S.tribLayer) layerCtl.removeLayer(S.tribLayer);
+  for (const k of ['overlay', 'buildings', 'spillMarker', 'tribLayer', 'shoreLayer']) if (S[k]) {
+    if (typeof S[k]._url === 'string') URL.revokeObjectURL(S[k]._url);
+    map.removeLayer(S[k]); S[k] = null;
+  }
+  hoverMk.remove();
+  for (const p of S.probes) map.removeLayer(p.mk);
+  S.probes = [];
+  Object.assign(S, { res: null, level: null, resCells: null, sharp: null, fine: null, existing: null, flow: null, ws: null, analogs: null, trib: null, tribSel: null, tribByTok: null, dambreak: null });
+  stopPlayback(); V3.playT = null; V3.dcache = []; V3.maps = new Map(); V3.surf = null; V3.hover = null;
+  V2.D = null;
+  if (store.get().v3.open) close3D();
+  if (V3.view) { V3.view.dispose(); V3.view = null; }
+  set((s) => ({
+    computing: false, existingPending: false, res: null, level: null, sharpInfo: null, warnings: [], impacts: null, breakImpacts: null,
+    ws: null, wsError: null, analogs: [], fill: null, fillBusy: false, trib: null, tribSel: null,
+    breakState: 'idle', breakInfo: null, breakT: null, outflow: null, legend: null, nProbes: 0,
+    player: { visible: false, t0: 0, t1: 0, t: 0, playing: false },
+    params: { ...s.params, area: '', mzp: '', station: 0, view: 'hmax' },
+  }));
+}
+const current = () => { const r = S.runId; return () => r === S.runId; };
+
+// ================================================================ existující nádrže (DIBAVOD A05)
+async function loadNadrze() {
+  try {
+    const list = await (await fetch(`${import.meta.env.BASE_URL}data/nadrze.json`)).json();
+    const strip = (s) => s.replace(/^(VD|ČEZ VE - VD)\s+/i, '');
+    const ok = list.filter((n) => n.kota_zas && n.obj_stal != null && n.obj_zas != null || n.obj_celk)
+      .map((n) => ({ ...n, label: strip(n.nazev), volume: (n.obj_stal ?? 0) + (n.obj_zas ?? 0) || n.obj_celk }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'cs'));
+    set({ nadrze: ok });
+  } catch { set({ nadrze: [] }); }
+}
+function loadExisting(n) {
+  if (!n) return;
+  if (S.drawing) finishDrawing(true);
+  resetAll();
+  S.pts = []; S.damLine = null; redrawDam();
+  S.existing = { pending: true };
+  set({ existingPending: n.id, tab: 'existing' });
+  map.setView(toWgs(n.x, n.y).reverse(), 14);
+  worker.postMessage({ type: 'existing', nadrz: n, run: S.runId, dataBase: new URL(`${import.meta.env.BASE_URL}data/`, location.href).href });
+  status(`Připravuji nádrž ${n.label}…`, 'busy');
+  S.t0 = performance.now();
+}
+
+// ================================================================ výpočet zátopy
+async function compute() {
+  if (S.pts.length < 2) return;
+  resetAll();
+  const damLine = S.pts.map((p) => toJtsk(p.lng, p.lat));
+  const side = P().side;
+  S.existing = null; S.damLine = damLine; S.t0 = performance.now(); S.flow = null;
+  set({ computing: true });
+  const ok = current();
+  if (side === 'auto') {
+    status('Zjišťuji směr toku (DIBAVOD)…', 'busy');
+    try { S.flow = await damFlow(damLine); } catch (e) { console.warn('směr toku', e); }
+  }
+  if (!ok()) return;
+  worker.postMessage({
+    type: 'reservoir', damLine, run: S.runId,
+    opt: { damHeight: +P().height, res: +P().res, side: side === 'auto' ? 'auto' : +side, flow: S.flow ? { up: S.flow.up, down: S.flow.down } : undefined },
+  });
+  status('Počítám zátopu…', 'busy');
+}
+async function damFlow(damLine) {
+  const net = await loadNet();
+  const xs = damLine.map((p) => p[0]), ys = damLine.map((p) => p[1]);
+  const near = await geomsInBBox([Math.min(...xs) - 300, Math.min(...ys) - 300, Math.max(...xs) + 300, Math.max(...ys) + 300]);
+  const ds = findDamSegment(net, near, damLine, damLine[Math.floor(damLine.length / 2)], 0);
+  if (!ds?.crossing) return null;
+  return flowAcross(net, near, ds.seg, damLine);
+}
+
+function onReservoir(m) {
+  S.res = { grid: new Grid(m.grid), levels: m.levels, order: m.order, ...m.result };
+  const r = S.res;
+  if (m.existing) {
+    S.existing = m.existing; S.damLine = m.damLine;
+    S.pts = m.damLine.map(([x, y]) => L.latLng(toWgs(x, y).reverse()));
+    redrawDam();
+  }
+  setTimeout(refreshCache, 3000);
+  status(`Zátopa spočtena za ${fmt((performance.now() - S.t0) / 1000, 1)} s (DMR ${r.grid.res} m, ${fmt(r.grid.width * r.grid.height / 1e6, 1)} mil. buněk).`, 'ok');
+  let level = Math.min(r.crestLevel - +P().freeboard, r.maxLevel);
+  const w = [];
+  let existing = null;
+  if (S.existing) {
+    const e = S.existing, o = e.official;
+    level = Math.min(o.kota_zas ?? e.ref.level, r.maxLevel);
+    set((s) => ({ params: { ...s.params, mode: /beton|zdiv/i.test(e.typ_hraze ?? '') ? 'instant' : 'overtopping' } }));
+    existing = {
+      nazev: e.nazev, tok: e.tok, typ: e.typ_hraze, vyska: e.vyska_hraze, zs: e.zs, official: o, bed: e.bed, fit: e.fit,
+      ref: e.ref, modelVolumeRef: e.modelVolumeRef, modelAreaZas: e.modelAreaZas, officialAreaZas: e.officialAreaZas,
+    };
+    for (const t of e.warnings) w.push({ text: t });
+  }
+  if (r.spill) {
+    w.push({ text: `Voda při hladině ${fmt(r.spill.level, 2)} m n. m. přetéká mimo nádrž (obtékání hráze nebo sedlo do jiného údolí) – viz červený kroužek v mapě. Prodlužte hráz nebo snižte korunu.`, level: 'error' });
+    S.spillMarker = L.circleMarker(toWgs(...r.spill.xy).reverse(), { radius: 8, color: '#c4312b', weight: 3, fill: false }).addTo(map).bindTooltip('přeliv');
+  }
+  if (!r.dam.leftTied || !r.dam.rightTied) w.push({ text: `Konec hráze (${!r.dam.leftTied ? 'začátek' : ''}${!r.dam.leftTied && !r.dam.rightTied ? ' i ' : ''}${!r.dam.rightTied ? 'konec' : ''}) leží pod korunou – hráz není zavázaná do svahu.`, level: 'error' });
+  if (!r.complete) w.push({ text: 'Zátopa dosáhla okraje dostupných dat (hranice ČR nebo paměťový limit) – výsledek je neúplný.', level: 'error' });
+  S.level = level;
+  set({
+    computing: false, existingPending: false, warnings: w, level,
+    res: {
+      curve: r.curve, minLevel: r.curve.h[0], maxLevel: r.maxLevel, crestLevel: r.crestLevel, zFoot: r.zFoot,
+      dam: { crestLength: r.dam.crestLength, fillVolume: r.dam.fillVolume }, sideMethod: r.sideMethod, flowName: S.flow?.name ?? null,
+      gridRes: r.grid.res, existing,
+    },
+  });
+  updateLevel();
+  setupFilling();
+  if (m.existing) setTimeout(() => { if (S.overlay) map.fitBounds(S.overlay.getBounds(), { maxZoom: 15 }); }, 800);
+}
+
+function setLevel(h) {
+  if (!S.res) return;
+  S.level = Math.max(S.res.curve.h[0], Math.min(S.res.maxLevel, h));
+  set({ level: S.level });
+  updateLevel();
+}
+let renderPending = false;
+function updateLevel() {
+  if (!S.res) return;
+  set({ sharpInfo: null });
+  if (!renderPending) { renderPending = true; requestAnimationFrame(() => { renderPending = false; drawReservoir(); }); }
+  updateFillEstimate();
+  refreshProbes();
+}
+
+async function drawReservoir() {
+  const r = S.res, h = S.level;
+  if (!r) return;
+  const z = r.grid.data, lev = r.levels;
+  let c0 = Infinity, r0 = Infinity, c1 = -1, r1 = -1;
+  for (let k = 0; k < r.order.length; k++) {
+    const i = r.order[k]; if (lev[i] > h) break;
+    const c = i % r.grid.width, rr = (i - c) / r.grid.width;
+    if (c < c0) c0 = c; if (c > c1) c1 = c; if (rr < r0) r0 = rr; if (rr > r1) r1 = rr;
+  }
+  if (c1 < 0) return;
+  S.resCells = [c0, r0, c1, r1];
+  S.sharp = null;
+  if (S.shoreLayer) { map.removeLayer(S.shoreLayer); S.shoreLayer = null; }
+  const dmax = h - r.zFoot;
+  const { canvas, bounds } = renderGrid(r.grid, (i) => (lev[i] <= h ? depthColor(h - z[i], dmax) : null), [c0, r0, c1, r1]);
+  const url = await canvasUrl(canvas);
+  if (S.level !== h || S.res !== r) { URL.revokeObjectURL(url); return; }
+  clearTimeout(sharpTimer);
+  if (P().sharp) sharpTimer = setTimeout(drawSharp, 250);
+  if (S.overlay) { if (typeof S.overlay._url === 'string') URL.revokeObjectURL(S.overlay._url); map.removeLayer(S.overlay); }
+  S.overlay = L.imageOverlay(url, bounds, { opacity: 0.85 }).addTo(map);
+  S.overlay._url = url;
+  S.overlay.bringToFront();
+  set({ legend: { title: 'Hloubka nádrže', stops: [0.1, 0.33, 0.66, 1].map((f) => [depthColor(f * dmax, dmax), `${fmt(f * dmax, 1)} m`]) } });
+}
+
+// ---------------------------------------------------------------- ostrý okraj (DMR 5G 2 m)
+let sharpTimer = null, sharpSeq = 0;
+const FINE_RES = 2, FINE_MAX_CELLS = 9e6;
+async function drawSharp() {
+  const r = S.res, h = S.level;
+  if (!r || !S.resCells || S.dambreak?.grid) return;
+  const seq = ++sharpSeq;
+  const [c0, r0, c1, r1] = S.resCells, g = r.grid;
+  const pad = 2 * g.res;
+  const bb = [g.xmin + c0 * g.res - pad, g.ymax - (r1 + 1) * g.res - pad, g.xmin + (c1 + 1) * g.res + pad, g.ymax - r0 * g.res + pad];
+  const cells = ((bb[2] - bb[0]) / FINE_RES) * ((bb[3] - bb[1]) / FINE_RES);
+  let fine;
+  if (cells > FINE_MAX_CELLS) fine = g;
+  else {
+    const have = S.fine && S.fine.bbox[0] <= bb[0] && S.fine.bbox[1] <= bb[1] && S.fine.bbox[2] >= bb[2] && S.fine.bbox[3] >= bb[3];
+    if (!have) {
+      const big = [bb[0] - 300, bb[1] - 300, bb[2] + 300, bb[3] + 300];
+      const use = ((big[2] - big[0]) * (big[3] - big[1])) / FINE_RES ** 2 <= FINE_MAX_CELLS ? big : bb;
+      status('Načítám DMR 5G (2 m) pro okraj zátopy…', 'busy');
+      try { S.fine = { grid: await dem.getGrid(use, FINE_RES, (d, t) => status(`DMR 5G pro okraj ${d}/${t}`, 'busy')), bbox: use }; } catch (e) { status('DMR 5G se nepodařilo načíst: ' + e.message, 'error'); return; }
+      status('Okraj zátopy zpřesněn podle DMR 5G (2 m).', 'ok');
+    }
+    fine = S.fine.grid;
+  }
+  if (seq !== sharpSeq || S.level !== h || S.res !== r) return;
+  const rf = refineFlood(fine, g, r.levels, h, { carvedBelow: S.existing?.zs });
+  const lines = shorelines(fine, rf.depth, rf.z, h);
+  const dmax = h - r.zFoot;
+  const { canvas, bounds } = renderGrid(fine, (i) => (rf.depth[i] > 0 ? depthColor(rf.depth[i], dmax) : null), null, 2600);
+  const url = await canvasUrl(canvas);
+  if (seq !== sharpSeq || S.level !== h || S.dambreak?.grid) { URL.revokeObjectURL(url); return; }
+  if (S.overlay) { if (typeof S.overlay._url === 'string') URL.revokeObjectURL(S.overlay._url); map.removeLayer(S.overlay); }
+  S.overlay = L.imageOverlay(url, bounds, { opacity: 0.85 }).addTo(map);
+  S.overlay._url = url;
+  if (S.shoreLayer) map.removeLayer(S.shoreLayer);
+  S.shoreLayer = L.polyline(lines.filter((l) => l.length > 2).map((l) => l.map(([x, y]) => toWgs(x, y).reverse())),
+    { color: '#08306b', weight: 1.3, opacity: 0.9, renderer: shoreRenderer, interactive: false }).addTo(map);
+  S.sharp = { grid: fine, depth: rf.depth, z: rf.z, h, area: rf.area };
+  set({ sharpInfo: { area: rf.area, src: fine === g ? 'subpixelové čáry' : 'DMR 5G 2 m' } });
+  refreshProbes();
+}
+
+// ================================================================ sonda hloubky
+function setProbeMode(on) {
+  S.probeMode = on;
+  set({ probeMode: on });
+  if (!S.drawing) map.getContainer().style.cursor = on ? 'help' : '';
+}
+function clearProbes() { for (const p of S.probes) map.removeLayer(p.mk); S.probes = []; set({ nProbes: 0 }); V3.view?.render(); }
+
+/** Hodnoty v bodě: zátopa (při aktuální hladině) a výsledky 2D modelu protržení. */
+function probeAt(ll) {
+  const [x, y] = toJtsk(ll.lng, ll.lat);
+  const lines = [], short = [];
+  const r = S.res;
+  const pre = S.dambreak?.grid ? 'Nádrž před průlomem' : 'Nádrž';
+  if (r) {
+    const h = S.level;
+    let z = NaN, d = NaN, src = `${r.grid.res} m`;
+    const sh = S.sharp?.h === h ? S.sharp : null;
+    const fi = sh ? sh.grid.indexOf(x, y) : -1;
+    if (fi >= 0) { z = sh.z[fi]; d = sh.depth[fi]; src = sh.grid.res + ' m'; }
+    else {
+      const i = r.grid.indexOf(x, y);
+      if (i >= 0) { z = r.grid.sample(x, y); if (!isFinite(z)) z = r.grid.data[i]; d = r.levels[i] <= h ? h - z : NaN; }
+    }
+    if (isFinite(z)) {
+      if (d > 0) {
+        lines.push(`${pre}: hloubka <b>${fmt(d, 2)} m</b> (hladina ${fmt(h, 2)}, dno ${fmt(z, 2)} m n. m.)`);
+        short.push(S.dambreak?.grid ? `před ${fmt(d, 1)} m` : `${fmt(d, 1)} m`);
+      } else lines.push(`${pre}: sucho – terén ${fmt(z, 2)} m n. m. (${z >= h ? `${fmt(z - h, 2)} m nad hladinou` : 'pod hladinou, ale mimo nádrž'})`);
+      lines[lines.length - 1] += ` <span class="probe-src">DMR ${src}</span>`;
+    }
+  }
+  const D = S.dambreak;
+  if (D?.grid && (D.h || D.hmax)) {
+    const j = D.grid.indexOf(x, y);
+    if (j >= 0) {
+      const zt = D.z?.[j];
+      const play = V3.playT != null && D.rec?.t.length && P().view === 'play';
+      let hn = D.h?.[j] ?? 0, tNow = D.t ?? 0;
+      if (play) { const w = waveAt(D, V3.playT); hn = w.B ? w.A[j] + (w.B[j] - w.A[j]) * w.f : w.A[j]; tNow = V3.playT; }
+      const hm = D.hmax?.[j], ar = D.arrival?.[j];
+      const parts = [`${play ? 'v čase' : 'teď'} <b>${fmt(hn, 2)} m</b>${hn > 0.01 && zt != null ? ` (hladina ${fmt(zt + hn, 2)})` : ''}`];
+      if (hm != null) parts.push(`max ${fmt(hm, 2)} m`);
+      if (ar != null) parts.push(ar === ar ? `příchod vlny ${fmt(ar / 60)} min` : 'vlna nedorazila');
+      lines.push(`Vlna (t = ${fmt(tNow / 60)} min): ${parts.join(', ')}${zt != null ? `; terén ${fmt(zt, 2)} m n. m.` : ''}`);
+      short.push(play ? `vlna ${fmt(hn, 1)} m (max ${fmt(hm ?? hn, 1)})` : `vlna ${fmt(hm ?? hn, 1)} m${ar === ar && ar != null ? `, ${fmt(ar / 60)} min` : ''}`);
+    }
+  }
+  return { html: lines.join('<br>') || 'Mimo spočtenou oblast.', short: short.join(' · ') || 'sucho' };
+}
+function addProbe(ll) {
+  const mk = L.circleMarker(ll, { radius: 4, color: '#111', weight: 1.5, fillColor: '#ffd400', fillOpacity: 1, bubblingMouseEvents: false })
+    .bindTooltip('', { permanent: true, direction: 'top', offset: [0, -4], className: 'probe-tip' }).addTo(map);
+  const p = { ll, mk, xy: toJtsk(ll.lng, ll.lat), text: '' };
+  mk.on('click', () => { map.removeLayer(mk); S.probes = S.probes.filter((q) => q !== p); set({ nProbes: S.probes.length }); V3.view?.render(); });
+  S.probes.push(p);
+  set({ nProbes: S.probes.length });
+  refreshProbes();
+}
+function refreshProbeTips() {
+  for (const p of S.probes) { p.text = probeAt(p.ll).short; p.mk.setTooltipContent(p.text); }
+  if (V3.view && store.get().v3.open) V3.view.render();
+}
+function refreshProbes() { refreshProbeTips(); schedule3D(); }
+
+// ================================================================ 3D pohled
+const V3 = { view: null, mod: null, timer: null, seq: 0, dcache: [], maps: new Map() };
+const set3 = (p) => set((s) => ({ v3: { ...s.v3, ...p } }));
+function attach3D(host, labels) { V3.host = host; V3.labels = labels; }
+
+async function open3D() {
+  set3({ open: true, info: 'Načítám 3D…' });
+  const seq = ++V3.seq;
+  await new Promise((r) => requestAnimationFrame(r)); // panel 3D musí být vidět (rozměry plátna)
+  if (!V3.mod) { status('Načítám 3D knihovnu…', 'busy'); V3.mod = await import('./view3d.js'); }
+  if (!V3.view) { V3.view = new V3.mod.View3D(V3.host); init3DProbe(V3.view); }
+  const bb = viewBBox5514();
+  const span = Math.max(bb[2] - bb[0], bb[3] - bb[1]);
+  const res = [2, 5, 10, 20, 40].find((r) => span / r <= 700) ?? 40;
+  set3({ info: 'Načítám DMR…' });
+  let grid;
+  try { grid = await dem.getGrid(bb, res, (d, t) => set3({ info: `DMR ${d}/${t}` })); } catch (e) { set3({ info: 'DMR se nepodařilo načíst: ' + e.message }); return; }
+  if (seq !== V3.seq) return;
+  if (S.existing && S.res) {
+    const rg = S.res.grid;
+    for (let i = 0; i < grid.data.length; i++) {
+      const [x, y] = grid.center(i);
+      if (rg.indexOf(x, y) < 0) continue;
+      const z = rg.sample(x, y);
+      if (z < grid.data[i]) grid.data[i] = z;
+    }
+  }
+  V3.bbox = [grid.xmin, grid.ymax - grid.height * grid.res, grid.xmin + grid.width * grid.res, grid.ymax];
+  V3.view.resize?.();
+  V3.view.setTerrain(grid);
+  V3.maps = new Map(); V3.surf = null;
+  V3.view.setExaggeration(+P().v3exag);
+  V3.view.home();
+  V3.info = `výřez ${fmt((V3.bbox[2] - V3.bbox[0]) / 1000, 1)} × ${fmt((V3.bbox[3] - V3.bbox[1]) / 1000, 1)} km, DMR ${res} m`;
+  set3({ info: V3.info });
+  set3DTexture();
+  set3DOverlays();
+  setupPlayer();
+  status('3D pohled připraven.', 'ok');
+}
+function close3D() { set3({ open: false }); V3.seq++; stopPlayback(); }
+function set3DTexture() {
+  const v = V3.view, svc = P().v3base;
+  if (!v?.terrain) return;
+  if (!svc) { v.terrain.material.map = null; v.terrain.material.color.set(0xd8d2c4); v.terrain.material.needsUpdate = true; v.render(); return; }
+  const [x0, y0, x1, y1] = V3.bbox;
+  const k = Math.min(4096, Math.max(1024, Math.round(Math.max(x1 - x0, y1 - y0) / 2))) / Math.max(x1 - x0, y1 - y0);
+  const w = Math.round((x1 - x0) * k), h = Math.round((y1 - y0) * k);
+  const url = `https://ags.cuzk.gov.cz/arcgis1/rest/services/${svc}/MapServer/export?bbox=${x0},${y0},${x1},${y1}&bboxSR=5514&imageSR=5514&size=${w},${h}&format=jpg&f=image`;
+  set3({ info: 'Načítám podkladovou mapu…' });
+  v.setTexture(url).then(() => set3({ info: V3.info }), () => set3({ info: 'Podkladovou mapu se nepodařilo načíst. ' + V3.info }));
+}
+function set3DOverlays() {
+  const v = V3.view;
+  if (!v?.terrain) return;
+  const lines = [];
+  if (P().v3rivers && S.trib?.geoms) {
+    const { net, sum, geoms } = S.trib;
+    for (const [i, pts] of geoms) {
+      const e = sum.toks.get(net.tok[i]);
+      if (e) lines.push({ pts, color: tribColor(e, sum), lift: 2 });
+    }
+  }
+  v.setLines(lines);
+  v.setDam(S.damLine, S.res ? S.res.crestLevel ?? S.res.dam?.crest : NaN);
+  update3DWater();
+}
+function setExaggeration(x) { V3.view?.setExaggeration(x); }
+
+// ---- záznam snímků vlny pro přehrávání: řídce (jen mokré buňky, hloubka v cm)
+function recordFrame(D, t, h) {
+  const rec = (D.rec ??= { t: [], idx: [], val: [], bytes: 0 });
+  if (rec.t.length && t <= rec.t[rec.t.length - 1] + 1e-6) return;
+  let n = 0;
+  for (let i = 0; i < h.length; i++) if (h[i] > 0.01) n++;
+  const idx = new Uint32Array(n), val = new Uint16Array(n);
+  for (let i = 0, k = 0; i < h.length; i++) if (h[i] > 0.01) { idx[k] = i; val[k++] = Math.min(65535, Math.round(h[i] * 100)); }
+  rec.t.push(t); rec.idx.push(idx); rec.val.push(val); rec.bytes += n * 6;
+  if (rec.bytes > 400e6) {
+    for (const k of ['t', 'idx', 'val']) rec[k] = rec[k].filter((_, i) => i % 2 === 0 || i === rec.t.length - 1);
+    rec.bytes = rec.idx.reduce((a, x) => a + x.length * 6, 0);
+  }
+}
+function denseFrame(D, k) {
+  const c = V3.dcache;
+  const hit = c.find((e) => e.D === D && e.k === k);
+  if (hit) return hit.a;
+  const N = D.grid.width * D.grid.height;
+  const old = c.length >= 3 ? c.shift().a : null;
+  const a = old && old.length === N ? old.fill(0) : new Float32Array(N);
+  const idx = D.rec.idx[k], val = D.rec.val[k];
+  for (let m = 0; m < idx.length; m++) a[idx[m]] = val[m] / 100;
+  c.push({ D, k, a });
+  return a;
+}
+function waveAt(D, t) {
+  const T = D.rec.t;
+  let k = 0;
+  while (k < T.length - 2 && T[k + 1] <= t) k++;
+  const A = denseFrame(D, k);
+  if (k + 1 < T.length && t > T[k]) return { A, B: denseFrame(D, k + 1), f: Math.min(1, (t - T[k]) / (T[k + 1] - T[k])) };
+  return { A, B: null, f: 0 };
+}
+
+// ---- 2D přehrávání: převzorkování do pixelů jednou, pak jen přebarvení canvasu
+const V2 = { D: null };
+function draw2DPlay() {
+  const D = S.dambreak;
+  if (!D?.grid || !D.rec?.t.length || V3.playT == null || P().view !== 'play') return;
+  if (V2.D !== D) {
+    const pm = gridPixelMap(D.grid, null, 1400);
+    const cv = document.createElement('canvas');
+    cv.width = pm.W; cv.height = pm.H;
+    const ctx = cv.getContext('2d');
+    Object.assign(V2, { D, pm, cv, ctx, img: ctx.createImageData(pm.W, pm.H), ov: new CanvasOverlay(cv, pm.bounds, { opacity: 0.85 }) });
+    V2.lut = depthLut(10);
+  }
+  if (S.overlay !== V2.ov) {
+    if (S.overlay) { if (typeof S.overlay._url === 'string') URL.revokeObjectURL(S.overlay._url); map.removeLayer(S.overlay); }
+    S.overlay = V2.ov.addTo(map);
+    set({ legend: { title: 'Hloubka v čase', stops: [0.5, 2, 5, 10].map((d) => [depthColor(d, 10), `${fmt(d, 1)} m`]) } });
+  }
+  const { A, B, f } = waveAt(D, V3.playT);
+  const { idx } = V2.pm, px = V2.img.data, lut = V2.lut;
+  px.fill(0);
+  for (let p = 0; p < idx.length; p++) {
+    const i = idx[p];
+    if (i < 0) continue;
+    const h = B ? A[i] + (B[i] - A[i]) * f : A[i];
+    if (h <= 0.05) continue;
+    const k = 3 * Math.min(255, (h * 25.5) | 0), o = 4 * p;
+    px[o] = lut[k]; px[o + 1] = lut[k + 1]; px[o + 2] = lut[k + 2]; px[o + 3] = 200;
+  }
+  V2.ctx.putImageData(V2.img, 0, 0);
+}
+function vertexMap(grid) {
+  let m = V3.maps.get(grid);
+  if (m) return m;
+  const tg = V3.view.grid, N = tg.width * tg.height;
+  m = new Int32Array(N);
+  for (let i = 0; i < N; i++) { const [x, y] = tg.center(i); m[i] = grid.indexOf(x, y); }
+  V3.maps.set(grid, m);
+  return m;
+}
+function depthLut(dmax) {
+  const lut = new Uint8Array(768);
+  for (let k = 0; k < 256; k++) { const c = depthColor((k / 255) * dmax, dmax); lut[3 * k] = c[0]; lut[3 * k + 1] = c[1]; lut[3 * k + 2] = c[2]; }
+  return lut;
+}
+function update3DWater() {
+  const v = V3.view;
+  if (!v?.terrain) return;
+  const mode = P().v3water;
+  if (mode === 'none') { v.hideWater(); return; }
+  const tg = v.grid, Nv = tg.width * tg.height;
+  if (!V3.surf || V3.surf.length !== Nv) { V3.surf = new Float32Array(Nv); V3.depth = new Float32Array(Nv); }
+  const surf = V3.surf, dep = V3.depth;
+  surf.fill(NaN);
+  const D = S.dambreak;
+  if (mode === 'auto' && D?.grid && D.z && (D.h || D.hmax)) {
+    const vm = vertexMap(D.grid);
+    let A = D.h ?? D.hmax, B = null, f = 0;
+    if (V3.playT != null && D.rec?.t.length) ({ A, B, f } = waveAt(D, V3.playT));
+    const z = D.z;
+    for (let i = 0; i < Nv; i++) {
+      const j = vm[i];
+      if (j < 0) continue;
+      const h = B ? A[j] + (B[j] - A[j]) * f : A[j];
+      if (h > 0.05) { surf[i] = z[j] + h; dep[i] = h; }
+    }
+    V3.lut10 ??= depthLut(10);
+    v.updateWater(surf, dep, V3.lut10, 10);
+    return;
+  }
+  const r = S.res;
+  if (!r) { v.hideWater(); return; }
+  const lv = S.level, sh = S.sharp?.h === lv ? S.sharp : null;
+  const mapR = vertexMap(r.grid), mapS = sh ? vertexMap(sh.grid) : null;
+  for (let i = 0; i < Nv; i++) {
+    if (mapS) { const k = mapS[i]; if (k >= 0) { if (sh.depth[k] > 0) { surf[i] = lv; dep[i] = sh.depth[k]; } continue; } }
+    const j = mapR[i];
+    if (j >= 0 && r.levels[j] <= lv) { surf[i] = lv; dep[i] = lv - r.grid.data[j]; }
+  }
+  const dmax = Math.max(1, lv - r.zFoot);
+  if (V3.lutMax !== dmax) { V3.lutMax = dmax; V3.lutR = depthLut(dmax); }
+  v.updateWater(surf, dep, V3.lutR, dmax);
+}
+function schedule3D() {
+  if (!V3.view || !store.get().v3.open || V3.playing) return;
+  clearTimeout(V3.timer);
+  V3.timer = setTimeout(update3DWater, 120);
+}
+
+// ---- přehrávač vlny
+const setPlayer = (p) => set((s) => ({ player: { ...s.player, ...p } }));
+function setupPlayer() {
+  const D = S.dambreak, rec = D?.rec;
+  const ok = !!(rec && rec.t.length > 1 && S.breakState !== 'running');
+  if (!ok) { setPlayer({ visible: false }); return; }
+  const t0 = rec.t[0], t1 = rec.t[rec.t.length - 1];
+  if (V3.playT == null || V3.playT > t1) V3.playT = t1;
+  setPlayer({ visible: true, t0, t1, t: V3.playT });
+}
+function stopPlayback() { V3.playing = false; setPlayer({ playing: false }); }
+function setView(v) {
+  set((s) => ({ params: { ...s.params, view: v } }));
+  if (v === 'play') { if (V3.playT == null) setupPlayer(); draw2DPlay(); } else showBreakRaster(v);
+  refreshProbes();
+}
+function togglePlayback() {
+  const rec = S.dambreak?.rec;
+  if (!rec || rec.t.length < 2) return;
+  if (V3.playing) { stopPlayback(); return; }
+  if (V3.playT == null || V3.playT >= rec.t.at(-1) - 1e-6) V3.playT = rec.t[0];
+  V3.playing = true; V3.lastTs = null;
+  if (P().view !== 'play') set((s) => ({ params: { ...s.params, view: 'play' } }));
+  setPlayer({ playing: true });
+  requestAnimationFrame(playStep);
+}
+function playStep(ts) {
+  if (!V3.playing) return;
+  const rec = S.dambreak?.rec;
+  if (!rec) { stopPlayback(); return; }
+  const dt = V3.lastTs == null ? 0 : Math.min(0.1, (ts - V3.lastTs) / 1000);
+  V3.lastTs = ts;
+  let t = V3.playT + dt * +P().speed;
+  const t1 = rec.t.at(-1);
+  if (t >= t1) { if (P().loop) t = rec.t[0]; else { t = t1; stopPlayback(); } }
+  V3.playT = t;
+  setPlayer({ t });
+  drawPlay();
+  if (V3.playing) requestAnimationFrame(playStep);
+}
+function seek(t) {
+  V3.playT = t;
+  if (P().view !== 'play') set((s) => ({ params: { ...s.params, view: 'play' } }));
+  setPlayer({ t });
+  drawPlay();
+}
+function drawPlay() {
+  draw2DPlay();
+  if (V3.view && store.get().v3.open) {
+    update3DWater();
+    if (V3.hover) probe3D(V3.hover.cx, V3.hover.cy);
+  }
+  refreshProbeTips();
+}
+
+// ---- sonda ve 3D
+function init3DProbe(v) {
+  const el = v.renderer.domElement;
+  let pending = null, down = null;
+  el.addEventListener('pointermove', (e) => {
+    if (!pending) requestAnimationFrame(() => { const ev = pending; pending = null; probe3D(ev.clientX, ev.clientY); });
+    pending = e;
+  });
+  el.addEventListener('pointerleave', () => { V3.hover = null; v.setMarker(null); });
+  el.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+  el.addEventListener('pointerup', (e) => {
+    if (!down || e.button !== 0 || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5 || !S.probeMode) return;
+    const h = v.pick(e.clientX, e.clientY);
+    if (h) addProbe(L.latLng(toWgs(h.x, h.y).reverse()));
+  });
+  v.onRender = renderPinLabels;
+}
+function probe3D(cx, cy) {
+  const v = V3.view, h = v.pick(cx, cy);
+  V3.hover = h ? { cx, cy } : null;
+  v.setMarker(h);
+  set3({ probeHtml: h ? `povrch ve 3D ${fmt(h.z, 1)} m n. m. (DMR ${v.grid.res} m)<br>${probeAt(L.latLng(toWgs(h.x, h.y).reverse())).html}` : '' });
+}
+function renderPinLabels() {
+  const v = V3.view, host = V3.labels;
+  if (!host) return;
+  while (host.children.length > S.probes.length) host.lastChild.remove();
+  while (host.children.length < S.probes.length) host.appendChild(Object.assign(document.createElement('div'), { className: 'v3-label' }));
+  S.probes.forEach((p, k) => {
+    const el = host.children[k];
+    const z = v.surfaceZ(p.xy[0], p.xy[1]);
+    const s = z === z ? v.project(p.xy[0], p.xy[1], z) : null;
+    if (!s) { el.style.display = 'none'; return; }
+    el.style.display = '';
+    el.style.left = `${s[0]}px`; el.style.top = `${s[1]}px`;
+    if (el.textContent !== p.text) el.textContent = p.text || '…';
+  });
+}
+
+// ================================================================ exporty
+const download = (name, text, type = 'text/plain') => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+function exportCsv() {
+  const c = S.res.curve;
+  download('cara_HAV.csv', 'hladina_m_nm;plocha_m2;objem_m3\n' + c.h.map((h, i) => `${h.toFixed(2)};${c.area[i].toFixed(0)};${c.volume[i].toFixed(0)}`).join('\n'), 'text/csv');
+}
+function exportGeojson() {
+  const r = S.res, h = S.level, g = r.grid, polys = [];
+  for (let row = 0; row < g.height; row++) {
+    let start = -1;
+    for (let c = 0; c <= g.width; c++) {
+      const i = row * g.width + c;
+      const wet = c < g.width && r.levels[i] <= h;
+      if (wet && start < 0) start = c;
+      if (!wet && start >= 0) {
+        const x0 = g.xmin + start * g.res, x1 = g.xmin + c * g.res, y0 = g.ymax - (row + 1) * g.res, y1 = g.ymax - row * g.res;
+        polys.push([[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]].map((p) => toWgs(...p))]);
+        start = -1;
+      }
+    }
+  }
+  download('zatopa.geojson', JSON.stringify({ type: 'Feature', properties: { hladina: h }, geometry: { type: 'MultiPolygon', coordinates: polys } }), 'application/geo+json');
+}
+
+// ================================================================ dopady (RÚIAN)
+function depthArray() {
+  const r = S.res, h = S.level;
+  const d = new Float32Array(r.grid.width * r.grid.height).fill(NaN);
+  let bb = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let k = 0; k < r.order.length; k++) {
+    const i = r.order[k]; if (r.levels[i] > h) break;
+    d[i] = h - r.grid.data[i];
+    const [x, y] = r.grid.center(i);
+    bb = [Math.min(bb[0], x), Math.min(bb[1], y), Math.max(bb[2], x), Math.max(bb[3], y)];
+  }
+  return { depth: d, bbox: bb };
+}
+async function impactsFor(grid, depth, bbox, key) {
+  const ok = current();
+  set({ [key]: { loading: true } });
+  try {
+    const [bud, obce] = await Promise.all([queryLayer('stavebniObjekt', bbox, { maxFeatures: 60000 }), queryLayer('obec', bbox)]);
+    if (!ok()) return;
+    const fl = floodedBuildings(bud, grid, depth);
+    const ppl = estimatePeople(fl);
+    const sum = summarizeBuildings(fl);
+    const areas = areaByMunicipality(obce, grid, depth);
+    if (S.buildings) map.removeLayer(S.buildings);
+    S.buildings = L.layerGroup(fl.map((b) => {
+      const geom = b.feature.geometry;
+      const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
+      return L.polygon(polys.map((rings) => rings.map((ring) => ring.map((p) => toWgs(...p).reverse()))), { color: '#c4312b', weight: 1, fillOpacity: 0.7 })
+        .bindTooltip(`${esc(ZPUSOB_VYUZITI[b.feature.properties.zpusobvyuzitikod] ?? 'budova')} · č. ${esc(b.feature.properties.cisladomovni ?? '–')} · hloubka ${fmt(b.maxDepth, 1)} m`);
+    })).addTo(map);
+    const uses = Object.entries(sum.byUse).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, n]) => [ZPUSOB_VYUZITI[k] ?? k, n]);
+    set({ [key]: { data: { buildings: fl.length, dwellings: ppl.dwellings, people: ppl.people, byDepth: sum.byDepth.slice(1), uses, areas: areas.map((o) => [o.nazev, o.area]) } } });
+  } catch (e) { if (ok()) set({ [key]: { error: e.message } }); }
+}
+function impacts() { const { depth, bbox } = depthArray(); impactsFor(S.res.grid, depth, bbox, 'impacts'); }
+function breakImpacts() {
+  const D = S.dambreak, g = D.grid;
+  const depth = Float32Array.from(D.hmax, (v, i) => (v > 0.05 && !D.initialWet[i] ? v : NaN));
+  impactsFor(g, depth, g.bbox, 'breakImpacts');
+}
+
+// ================================================================ plnění
+async function setupFilling() {
+  const r = S.res, ok = current();
+  const [fx, fy] = r.footXY;
+  const [lon, lat] = toWgs(fx, fy);
+  try {
+    const ws = await watershedAt(fx, fy);
+    if (!ok()) return;
+    const A = siteArea(ws);
+    S.ws = ws;
+    set((s) => ({ ws: ws ? { chp: ws.chp, tok: ws.tok, area: A } : { none: true }, params: { ...s.params, area: A ? A.est.toFixed(1) : s.params.area } }));
+    const st = await loadStations();
+    if (!ok()) return;
+    S.analogs = pickAnalogStations(st, { lon, lat, area: +P().area || 50, stream: ws?.tok });
+    await publishAnalogs(new Set());
+    updateMzpFromStation();
+  } catch (e) { if (ok()) set({ wsError: 'Hydrologická data nejsou k dispozici: ' + e.message }); }
+  if (!ok()) return;
+  analyzeTributaries().catch((e) => { if (ok()) set({ trib: { error: 'Říční síť není k dispozici: ' + e.message } }); });
+}
+async function publishAnalogs(inBasinIds) {
+  const idx = await dailyAvailable();
+  set({ analogs: (S.analogs ?? []).map((s) => ({ id: s.id, nazev: s.nazev, tok: s.tok, plocha: s.plocha, distKm: s.distKm, qa: s.qa, inBasin: inBasinIds.has(s.id), daily: !idx || idx.has(s.id) })) });
+}
+/** Po změně stanice nebo plochy: MZP (Q355) a orientační doba plnění z průměru. */
+function updateMzpFromStation() {
+  const s = S.analogs?.[+P().station];
+  if (!s) return;
+  const ch = transferCharacteristics(s, +P().area);
+  set((st) => ({ params: { ...st.params, mzp: mzp(ch.mdenni).toFixed(3) } }));
+  if (S.trib) publishTrib();
+  updateFillEstimate();
+}
+function updateFillEstimate() {
+  const s = S.analogs?.[+P().station];
+  if (!s || !S.res) return;
+  const ch = transferCharacteristics(s, +P().area);
+  const V = atLevel(S.res.curve, S.level).volume;
+  set((st) => ({ fill: { ...(st.fill?.stats && st.fill.level === S.level ? st.fill : {}), qaStation: s.qa, qaSite: ch.qa, q355: ch.mdenni['355'], days: fillDaysFromMean(V, ch.qa, +P().mzp), level: S.level } }));
+}
+async function simulateFill() {
+  const s = S.analogs?.[+P().station];
+  if (!s) return;
+  status(`Načítám denní průtoky stanice ${s.nazev}…`, 'busy');
+  set({ fillBusy: true });
+  const ok = current();
+  try {
+    const series = await loadDaily(s.id);
+    if (!ok()) return;
+    const r = S.res, V = atLevel(r.curve, S.level).volume;
+    const areaOf = (v) => { let q = 0; while (q < r.curve.volume.length - 1 && r.curve.volume[q] < v) q++; return r.curve.area[q]; };
+    const fs = fillingStatistics({ series, scale: +P().area / s.plocha, target: V, areaOf, release: +P().mzp, evapMm: +P().evap });
+    const ch = transferCharacteristics(s, +P().area);
+    set({
+      fillBusy: false,
+      fill: {
+        qaStation: s.qa, qaSite: ch.qa, q355: ch.mdenni['355'], days: fillDaysFromMean(V, ch.qa, +P().mzp), level: S.level,
+        stats: { start: series.start.slice(0, 4), runs: fs.runs, median: fs.median, p90: fs.p90, min: fs.min, max: fs.max, unfilled: fs.runs - fs.filled },
+        hist: fs.byStart.filter((b) => b.days != null).map((b) => b.days),
+      },
+    });
+    status('Simulace plnění hotova.', 'ok');
+  } catch (e) { set({ fillBusy: false }); status('Denní řada nedostupná: ' + e.message, 'error'); }
+}
+
+// ---------------------------------------------------------------- přítoky (DIBAVOD A02)
+const MAX_DRAW = 40000;
+async function analyzeTributaries() {
+  const r = S.res, ok = current();
+  set({ trib: { loading: 'Načítám říční síť DIBAVOD…' } });
+  const net = await loadNet();
+  if (!ok()) return;
+  const xs = S.damLine.map((p) => p[0]), ys = S.damLine.map((p) => p[1]);
+  const near = await geomsInBBox([Math.min(...xs) - 500, Math.min(...ys) - 500, Math.max(...xs) + 500, Math.max(...ys) + 500]);
+  if (!ok()) return;
+  const ds = findDamSegment(net, near, S.damLine, r.footXY);
+  if (!ds) { set({ trib: { error: 'Pod hrází není v síti DIBAVOD žádný vodní tok (do 300 m od paty).' } }); return; }
+  const sum = tributarySummary(net, ds.seg);
+  let minOrder = 1;
+  const cnt = new Int32Array(16);
+  for (const i of sum.upstream) cnt[net.strahler[i]]++;
+  for (let n = sum.upstream.length; n > MAX_DRAW && minOrder < 15; minOrder++) n -= cnt[minOrder];
+  const draw = sum.upstream.filter((i) => net.strahler[i] >= minOrder);
+  const geoms = await geomsOf(net, draw, (d, t) => { if (ok()) set({ trib: { loading: `Načítám geometrii toků ${d}/${t}…` } }); });
+  if (!ok()) return;
+  S.trib = { net, sum, ds, geoms, minOrder };
+  drawTributaries();
+  await findBasinStations();
+  if (!ok()) return;
+  publishTrib();
+  if (store.get().v3.open) set3DOverlays();
+}
+export function tribColor(e, sum) {
+  if (e.tok === sum.main) return '#00796b';
+  const f = Math.min(1, Math.log10(1 + 100 * e.area / sum.total) / 2);
+  return `hsl(176, 75%, ${Math.round(55 - 25 * f)}%)`;
+}
+function drawTributaries() {
+  const { net, sum, geoms } = S.trib;
+  if (S.tribLayer) { map.removeLayer(S.tribLayer); layerCtl.removeLayer(S.tribLayer); }
+  S.tribLayer = L.layerGroup().addTo(map);
+  layerCtl.addOverlay(S.tribLayer, 'Přítoky v povodí nádrže (DIBAVOD)');
+  S.tribByTok = new Map();
+  const byTok = new Map();
+  for (const [i, pts] of geoms) {
+    const t = net.tok[i];
+    if (!byTok.has(t)) byTok.set(t, []);
+    byTok.get(t).push(pts.map((p) => toWgs(p[0], p[1]).reverse()));
+  }
+  const order = [...byTok.keys()].sort((a, b) => sum.toks.get(a).area - sum.toks.get(b).area);
+  for (const t of order) {
+    const e = sum.toks.get(t);
+    const w = Math.max(0.8, Math.min(3.5, 0.6 * (e.maxOrder - S.trib.minOrder + 1))) * (t === sum.main ? 1.2 : 1);
+    const style = { color: tribColor(e, sum), weight: w, opacity: 0.85, renderer: tribRenderer };
+    const lyr = L.polyline(byTok.get(t), style).addTo(S.tribLayer);
+    lyr._baseStyle = style;
+    lyr.bindTooltip(() => `<b>${esc(e.name)}</b><br>v povodí ${fmt(e.length / 1000, 1)} km · plocha v ústí ${fmt(e.area, 1)} km² (${fmt(100 * e.area / sum.total, 1)} %)`, { sticky: true });
+    lyr.on('click', () => selectTok(t, false));
+    S.tribByTok.set(t, lyr);
+  }
+  const ds = S.trib.ds;
+  L.circleMarker(toWgs(net.mx[ds.seg], net.my[ds.seg]).reverse(), { radius: 5, color: '#c4312b', weight: 2, fillColor: '#fff', fillOpacity: 1, renderer: tribRenderer, pane: 'trib' })
+    .bindTooltip('profil hráze na síti DIBAVOD').addTo(S.tribLayer);
+}
+function selectTok(t, zoom = true) {
+  const prev = S.tribSel;
+  if (prev != null && S.tribByTok?.has(prev)) S.tribByTok.get(prev).setStyle(S.tribByTok.get(prev)._baseStyle);
+  if (prev === t) { S.tribSel = null; set({ tribSel: null }); return; }
+  S.tribSel = t;
+  set({ tribSel: t });
+  const lyr = S.tribByTok?.get(t);
+  if (lyr) {
+    lyr.setStyle({ color: '#ff7f00', weight: lyr._baseStyle.weight + 2 }).bringToFront();
+    if (zoom) map.fitBounds(lyr.getBounds().pad(0.2), { maxZoom: 14 });
+  }
+}
+async function findBasinStations() {
+  const { net, sum, geoms } = S.trib, ok = current();
+  const st = await loadStations();
+  if (!ok()) return;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const i of sum.upstream) { x0 = Math.min(x0, net.mx[i]); x1 = Math.max(x1, net.mx[i]); y0 = Math.min(y0, net.my[i]); y1 = Math.max(y1, net.my[i]); }
+  const norm = (s) => (s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const out = [];
+  for (const s of st) {
+    const [x, y] = toJtsk(s.lon, s.lat);
+    if (x < x0 - 600 || x > x1 + 600 || y < y0 - 600 || y > y1 + 600) continue;
+    let best = null, bd = Infinity;
+    for (const i of sum.upstream) {
+      if (Math.abs(net.mx[i] - x) > 3000 || Math.abs(net.my[i] - y) > 3000) continue;
+      const pts = geoms.get(i);
+      let d = Math.hypot(net.mx[i] - x, net.my[i] - y);
+      if (pts) for (const p of pts) d = Math.min(d, Math.hypot(p[0] - x, p[1] - y));
+      const same = norm(net.tokName[net.tok[i]]).startsWith(norm(s.tok).split(' ')[0]);
+      const score = d - (same ? 400 : 0);
+      if (score < bd) { bd = score; best = { i, d, same }; }
+    }
+    if (best && (best.d < 250 || (best.same && best.d < 600))) out.push({ ...s, seg: best.i, upArea: net.upArea[best.i] });
+  }
+  out.sort((a, b) => b.plocha - a.plocha);
+  S.trib.stations = out;
+  for (const s of out) {
+    L.circleMarker([s.lat, s.lon], { radius: 5, color: '#1b7837', weight: 2, fillColor: '#a6dba0', fillOpacity: 1, renderer: tribRenderer })
+      .bindTooltip(`<b>${esc(s.nazev)}</b> (${esc(s.tok)})<br>vodoměrná stanice ČHMÚ · ${fmt(s.plocha, 1)} km²${s.qa ? ` · Qa ${fmt(s.qa, 3)} m³/s` : ''}`)
+      .addTo(S.tribLayer);
+  }
+  const [lon, lat] = toWgs(...S.res.footXY);
+  const site = +P().area || sum.total;
+  const inBasin = out.filter((s) => s.qa).slice(0, 4).map((s) => ({ ...s, distKm: distKm(lon, lat, s.lon, s.lat), ratio: site / s.plocha }));
+  if (S.analogs && inBasin.length) {
+    S.analogs = [...inBasin, ...S.analogs.filter((a) => !inBasin.some((s) => s.id === a.id))];
+    set((s) => ({ params: { ...s.params, station: 0 } }));
+    await publishAnalogs(new Set(out.map((o) => o.id)));
+    updateMzpFromStation();
+  }
+}
+/** Souhrn přítoků pro rozhraní (strom toků, stanice, specifický odtok analogové stanice). */
+function publishTrib() {
+  const { sum, ds, stations = [], minOrder } = S.trib;
+  const s = S.analogs?.[+P().station];
+  const qs = s?.qa && s.plocha ? s.qa / s.plocha : null;
+  const toks = [...sum.toks.values()];
+  set({
+    trib: {
+      sum, main: sum.toks.get(sum.main).name, crossing: ds.crossing, dist: ds.dist, total: sum.total,
+      wsArea: S.ws ? siteArea(S.ws).est : null, count: sum.toks.size, named: toks.filter((e) => e.named).length,
+      totalLen: toks.reduce((a, e) => a + e.length, 0), qs, qsStation: s?.nazev, minOrder,
+      stations: stations.map((st) => ({ id: st.id, nazev: st.nazev, tok: st.tok, plocha: st.plocha, qa: st.qa })),
+    },
+  });
+}
+
+// ================================================================ protržení hráze
+function startBreak() {
+  S.dambreak = { frames: 0 };
+  stopPlayback(); V3.playT = null; setupPlayer();
+  clearTimeout(sharpTimer); sharpSeq++;
+  if (S.shoreLayer) { map.removeLayer(S.shoreLayer); S.shoreLayer = null; }
+  setBreakState('running');
+  set({ breakInfo: null, breakT: null, outflow: null, breakImpacts: null });
+  const p = P();
+  worker.postMessage({
+    type: 'dambreak', run: S.runId,
+    opt: { level: S.level, damLine: S.damLine, res: +p.res2d, downstreamKm: +p.km, mode: p.mode, hours: +p.hours, frameEvery: Math.max(30, Math.round(+p.hours * 3600 / 240)) },
+  });
+  status('Připravuji 2D model…', 'busy');
+}
+function pauseResume() {
+  if (S.breakState === 'running') { worker.postMessage({ type: 'stop' }); status('Pozastavuji…', 'busy'); }
+  else if (S.breakState === 'paused') { setBreakState('running'); worker.postMessage({ type: 'resume', hours: +P().hours }); status('Simulace pokračuje…', 'busy'); }
+}
+function resetBreak() { worker.postMessage({ type: 'reset' }); }
+function setBreakState(st) {
+  S.breakState = st;
+  if (st === 'running') { stopPlayback(); V3.playT = null; }
+  set({ breakState: st });
+  setupPlayer();
+}
+function onBreakReset() {
+  S.dambreak = null;
+  setBreakState('idle');
+  set({ breakInfo: null, breakT: null, outflow: null, breakImpacts: null });
+  stopPlayback(); V3.playT = null; setupPlayer();
+  if (S.res) drawReservoir();
+  refreshProbes();
+  status('Simulace zrušena, voda z toku odstraněna.', 'info');
+}
+function onBreakPaused(m) {
+  Object.assign(S.dambreak, m);
+  setTimeout(setupPlayer, 0);
+  refreshProbes();
+  setBreakState(m.t < +P().hours * 3600 - 1 ? 'paused' : 'done');
+  showBreakRaster(P().view === 'play' ? 'hmax' : P().view);
+  status(`Simulace pozastavena v čase ${fmt(m.t / 60)} min – pokračujte, nebo ji resetujte.`, 'info');
+}
+function onBreakInit(m) {
+  S.dambreak.grid = new Grid({ ...m.grid, data: new Float32Array(m.grid.width * m.grid.height) });
+  S.dambreak.z = m.z;
+  set({ breakInfo: { Vw: m.Vw, hb: m.hb, breach: m.breach, peaks: m.peakEstimates } });
+  status('Simulace protržení běží – průběh v kroku 5, lze ji pozastavit.', 'busy');
+}
+async function showBreakRaster(kind) {
+  const D = S.dambreak;
+  if (!D?.grid || (kind === 'h' && !D.h) || (kind !== 'h' && !D.hmax)) return;
+  const g = D.grid, hrs = +P().hours;
+  let color;
+  if (kind === 'h') color = (i) => (D.h[i] > 0.05 ? depthColor(D.h[i], 10) : null);
+  else if (kind === 'hmax') color = (i) => (D.hmax[i] > 0.05 && !D.initialWet[i] ? depthColor(D.hmax[i], 10) : null);
+  else color = (i) => (D.arrival[i] === D.arrival[i] ? timeColor(D.arrival[i], hrs * 3600) : null);
+  const { canvas, bounds } = renderGrid(g, color, null, 1400);
+  const url = await canvasUrl(canvas);
+  if (S.dambreak !== D) { URL.revokeObjectURL(url); return; }
+  if (S.overlay) { if (typeof S.overlay._url === 'string') URL.revokeObjectURL(S.overlay._url); map.removeLayer(S.overlay); }
+  S.overlay = L.imageOverlay(url, bounds, { opacity: 0.85 }).addTo(map);
+  S.overlay._url = url;
+  const stops = kind === 'arrival' ? [0, 0.25, 0.5, 0.75, 1].map((f) => [timeColor(f * hrs * 3600, hrs * 3600), `${fmt(f * hrs * 60)} min`])
+    : [0.5, 2, 5, 10].map((d) => [depthColor(d, 10), `${fmt(d, 1)} m`]);
+  set({ legend: { title: kind === 'arrival' ? 'Čas příchodu vlny' : kind === 'hmax' ? 'Max. hloubka vlny' : 'Hloubka v čase', stops } });
+}
+let drawingFrame = false;
+async function onFrame(m) {
+  const D = S.dambreak;
+  if (!D?.grid) return;
+  D.h = m.h; D.t = m.t;
+  recordFrame(D, m.t, m.h);
+  refreshProbes();
+  if (m.outflow.length > 1) set({ outflow: m.outflow.slice() });
+  if (!drawingFrame) { drawingFrame = true; await showBreakRaster('h'); drawingFrame = false; }
+}
+function onBreakDone(m) {
+  Object.assign(S.dambreak, m);
+  setTimeout(setupPlayer, 0);
+  if (S.shoreLayer) { map.removeLayer(S.shoreLayer); S.shoreLayer = null; }
+  refreshProbes();
+  setBreakState('done');
+  set((s) => ({ params: { ...s.params, view: 'hmax' } }));
+  showBreakRaster('hmax');
+  status(`Simulace protržení dokončena; z oblasti odteklo ${fmt(m.outflowVolume / 1e6, 2)} mil. m³.`, 'ok');
+}
+
+// ================================================================ mezipaměť DMR
+async function refreshCache() { set({ cache: await cacheStats().catch(() => null) }); }
+async function clearCache() { await clearTileCache(); refreshCache(); }
+
+// ================================================================ veřejné rozhraní
+export const engine = {
+  init(mapEl) {
+    if (map) return;
+    initMap(mapEl);
+    initWorker();
+    loadNadrze();
+    refreshCache();
+    setInterval(refreshCache, 60000);
+    window.__app = { S, get map() { return map; }, V3, store, setDam: (pts) => { S.pts = pts.map((p) => L.latLng(p)); redrawDam(); map.fitBounds(L.latLngBounds(S.pts).pad(3)); } };
+  },
+  invalidateSize: () => map?.invalidateSize(),
+  // hráz
+  startDrawing, finishDrawing, cancelDrawing: () => finishDrawing(true), undoPoint, clearDam, compute, loadExisting,
+  paramsChanged: () => scheduleProfile(), hoverProfile,
+  // nádrž
+  setLevel, setSharp: () => { if (S.res) drawReservoir(); }, exportCsv, exportGeojson, impacts,
+  // plnění a přítoky
+  stationChanged: updateMzpFromStation, areaChanged: updateMzpFromStation, mzpChanged: updateFillEstimate, simulateFill, selectTok,
+  // protržení
+  startBreak, pauseResume, resetBreak, setView, breakImpacts,
+  // sonda, 3D, přehrávač
+  setProbeMode, clearProbes, attach3D, open3D, close3D, set3DTexture, set3DOverlays, update3DWater, setExaggeration,
+  togglePlayback, seek,
+  clearCache,
+};
+
+// Engine drží mapu, worker a stav mimo React – při změně modulu za vývoje celou stránku načíst znovu.
+if (import.meta.hot) import.meta.hot.decline();

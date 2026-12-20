@@ -1,0 +1,373 @@
+// Panely postupu: 1 hráz → 2 nádrž → 3 dopady → 4 přítok a plnění → 5 protržení.
+import { useMemo, useState } from 'react';
+import { useApp, store } from '../store.js';
+import { engine, fmt, tribColor } from '../engine.js';
+import { atLevel } from '../../core/reservoir.js';
+import { lineChart, histogram, profileChart } from '../charts.js';
+import { Chart, Field, Stats, Warn, Spinner, Impacts } from './common.jsx';
+
+const plural = (n, one, few, many) => (n === 1 ? one : n > 1 && n < 5 ? few : many);
+const Kbd = ({ children }) => <kbd>{children}</kbd>;
+
+// ================================================================ 1 · hráz
+export function DamPanel() {
+  const tab = useApp((s) => s.tab);
+  return (
+    <>
+      <div className="tabs" role="tablist">
+        <button role="tab" aria-selected={tab === 'new'} className={tab === 'new' ? 'on' : ''} onClick={() => store.set({ tab: 'new' })}>Navrhnout novou hráz</button>
+        <button role="tab" aria-selected={tab === 'existing'} className={tab === 'existing' ? 'on' : ''} onClick={() => store.set({ tab: 'existing' })}>Existující nádrž</button>
+      </div>
+      {tab === 'new' ? <NewDam /> : <ExistingDam />}
+    </>
+  );
+}
+
+function NewDam() {
+  const drawing = useApp((s) => s.drawing);
+  const nPts = useApp((s) => s.nPts);
+  const computing = useApp((s) => s.computing);
+  const breakRunning = useApp((s) => s.breakState === 'running');
+  const hasRes = useApp((s) => !!s.res && !s.res.existing);
+  return (
+    <>
+      {drawing ? (
+        <div className="draw-help">
+          <b>Kreslení osy hráze</b> – klikejte do mapy napříč údolím.
+          <div className="keys"><Kbd>dvojklik</Kbd>/<Kbd>Enter</Kbd> dokončit · <Kbd>Backspace</Kbd> zpět · <Kbd>Esc</Kbd> zrušit</div>
+          <div className="row">
+            <button className="primary-sm" onClick={() => engine.finishDrawing()} disabled={nPts < 2}>Dokončit ({nPts} {plural(nPts, 'bod', 'body', 'bodů')})</button>
+            <button className="ghost" onClick={engine.undoPoint} disabled={!nPts}>Zpět bod</button>
+            <button className="ghost" onClick={engine.cancelDrawing}>Zrušit</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <p className="hint">Najděte v mapě údolí a nakreslete osu hráze. Konce hráze musí sahat do svahů nad úroveň koruny.</p>
+          <div className="row">
+            <button onClick={engine.startDrawing}>{nPts >= 2 ? 'Nakreslit znovu' : 'Nakreslit hráz'}</button>
+            {nPts > 0 && <button className="ghost" onClick={engine.clearDam}>Smazat</button>}
+          </div>
+        </>
+      )}
+      <div className="grid2">
+        <Field k="height" label="Výška hráze nad patou [m]" type="number" min="2" max="150" step="0.5" onChange={engine.paramsChanged} help="Výška koruny nad nejnižším bodem terénu v ose" />
+        <Field k="freeboard" label="Bezpečnostní převýšení [m]" type="number" min="0" max="10" step="0.1" onChange={engine.paramsChanged} help="Rozdíl koruny a výchozí hladiny" />
+        <Field k="res" label="Rozlišení DMR" onChange={engine.paramsChanged} help="Jemnější rozlišení je přesnější, ale výpočet trvá déle">
+          <option value="2">2 m (DMR 5G)</option><option value="5">5 m (DMR 4G)</option><option value="10">10 m</option>
+        </Field>
+        <Field k="side" label="Strana nádrže" help="Automaticky podle směru toku DIBAVOD, jinak podle terénu">
+          <option value="auto">automaticky</option><option value="1">vlevo od osy</option><option value="-1">vpravo od osy</option>
+        </Field>
+      </div>
+      <Profile />
+      <button className="primary" disabled={nPts < 2 || drawing || computing || breakRunning} onClick={engine.compute}>
+        {computing ? <><Spinner /> Počítám zátopu…</> : hasRes ? 'Přepočítat zátopu' : 'Spočítat zátopu'}
+      </button>
+      {nPts < 2 && !drawing && <p className="hint center">Nejprve nakreslete hráz (alespoň 2 body).</p>}
+    </>
+  );
+}
+
+function Profile() {
+  const p = useApp((s) => s.profile);
+  const fb = useApp((s) => s.params.freeboard);
+  if (!p) return null;
+  if (p.error) return <Warn level="error">{p.error}</Warn>;
+  const { prof, an, fixed } = p;
+  if (!an.segments.length) return null;
+  return (
+    <div className="profile">
+      <div className="prof-sum">
+        Pata <b>{fmt(an.zFoot, 1)}</b> · koruna <b>{fmt(an.crestLevel, 1)}</b> m n. m. · osa {fmt(prof.at(-1).s)} m, v koruně {fmt(an.crestLength)} m
+        {an.segments.length > 1 && <div className="hint">{an.segments.map((s, k) => `S${k + 1}: ${fmt(s.len)} m, max ${fmt(s.hmax, 1)} m`).join(' · ')}</div>}
+      </div>
+      <Chart deps={[p, fb]} draw={(el) => profileChart(el, prof, an, { sFixed: fixed, freeboard: +fb, onHover: (i) => engine.hoverProfile(i == null ? null : prof[i]) })} />
+      {an.warnings.map((w, i) => <Warn key={i} level={w.level}>{w.text}</Warn>)}
+    </div>
+  );
+}
+
+function ExistingDam() {
+  const list = useApp((s) => s.nadrze);
+  const pending = useApp((s) => s.existingPending);
+  const loaded = useApp((s) => s.res?.existing?.nazev);
+  const [q, setQ] = useState('');
+  const norm = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const hits = useMemo(() => {
+    if (!list) return [];
+    const n = norm(q.trim());
+    return n ? list.filter((x) => norm(`${x.label} ${x.tok ?? ''}`).includes(n)) : list;
+  }, [list, q]);
+  return (
+    <>
+      <p className="hint">Osa hráze ze ZABAGED, kóty a objemy z DIBAVOD A05. Laserový DMR nevidí pod hladinu – dno se dopočte jako syntetická batymetrie kalibrovaná na oficiální objem.</p>
+      <input className="search" type="search" placeholder={list ? `Hledat mezi ${list.length} nádržemi (název nebo tok)…` : 'Načítám seznam…'} value={q} onChange={(e) => setQ(e.target.value)} disabled={!list} />
+      <ul className="pick-list" role="listbox">
+        {list && !hits.length && <li className="hint">Nic nenalezeno.</li>}
+        {hits.slice(0, 200).map((n) => (
+          <li key={n.id}>
+            <button className={pending === n.id ? 'busy' : ''} onClick={() => engine.loadExisting(n)} disabled={!!pending}>
+              <span className="pl-name">{n.label}{pending === n.id && <> <Spinner /></>}</span>
+              <span className="pl-meta">{n.tok} · {fmt(n.volume, 1)} mil. m³</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {loaded && <p className="hint">Načteno: <b>{loaded}</b>. Pokračujte nádrží (2) nebo protržením (5).</p>}
+    </>
+  );
+}
+
+// ================================================================ 2 · nádrž
+const SIDE = { spill: 'z terénu (kam voda neodteče)', 'terrain-tie': 'z terénu (výše položená strana) – ověřte' };
+export function ReservoirPanel() {
+  const r = useApp((s) => s.res);
+  const level = useApp((s) => s.level);
+  const warnings = useApp((s) => s.warnings);
+  const sharpInfo = useApp((s) => s.sharpInfo);
+  const fb = useApp((s) => s.params.freeboard);
+  if (!r) return null;
+  const at = atLevel(r.curve, level);
+  const e = r.existing;
+  const pct = (a, b) => (b ? ` (${a >= b ? '+' : ''}${fmt((a - b) / b * 100, 1)} %)` : '');
+  const presets = e
+    ? [['stálá', e.official.kota_stal], ['zásobní', e.official.kota_zas], ['ovl. retence', e.official.kota_ovl]]
+    : [['koruna − převýšení', r.crestLevel - +fb], ['max. bez přelivu', r.maxLevel]];
+  return (
+    <>
+      {warnings.map((w, i) => <Warn key={i} level={w.level}>{w.text}</Warn>)}
+      {e && (
+        <div className="exist-info">
+          <b>{e.nazev}</b> ({e.tok}) – {e.typ ?? ''}, hráz {fmt(e.vyska, 1)} m
+          <Stats rows={[
+            ['Hladina v DMR (sken)', `${fmt(e.zs, 2)} m n. m.`],
+            ['Kóty stálé / zásobní / ovl. retence', `${fmt(e.official.kota_stal, 1)} / ${fmt(e.official.kota_zas, 1)} / ${fmt(e.official.kota_ovl, 1)}`],
+            ['Syntetické dno u hráze', `${fmt(e.bed, 1)} m n. m. (hloubka ${fmt(e.fit.Dd, 1)} m, b = ${fmt(e.fit.b, 2)})`],
+            [`Objem při ${fmt(e.ref.level, 1)} – model / DIBAVOD`, `${fmt(e.modelVolumeRef / 1e6, 3)} / ${fmt(e.ref.volume / 1e6, 3)} mil. m³${pct(e.modelVolumeRef, e.ref.volume)}`],
+            e.modelAreaZas && ['Plocha při kótě zás. prostoru', `${fmt(e.modelAreaZas / 1e4, 1)} / ${fmt(e.officialAreaZas / 1e4, 1)} ha${pct(e.modelAreaZas, e.officialAreaZas)}`],
+          ]} />
+          <span className="hint">Dno je odhad kalibrovaný na objem {e.ref.what}.</span>
+        </div>
+      )}
+      <div className="level">
+        <div className="level-head">
+          <span>Hladina</span>
+          <input type="number" step="0.05" value={level.toFixed(2)} min={r.minLevel} max={r.maxLevel} onChange={(ev) => engine.setLevel(+ev.target.value)} aria-label="Hladina [m n. m.]" />
+          <span>m n. m.</span>
+        </div>
+        <input type="range" step="0.05" min={r.minLevel} max={r.maxLevel} value={level} onChange={(ev) => engine.setLevel(+ev.target.value)} aria-label="Hladina" />
+        <div className="chips">
+          {presets.filter(([, v]) => v != null && isFinite(v)).map(([t, v]) => (
+            <button key={t} className="chip" onClick={() => engine.setLevel(v)} title={`${fmt(v, 2)} m n. m.`}>{t}</button>
+          ))}
+        </div>
+      </div>
+      <Field k="sharp" type="checkbox" label="Ostrý okraj podle DMR 5G (2 m) a břehová čára" onChange={engine.setSharp} />
+      {sharpInfo && <p className="hint">Okraj zpřesněn ({sharpInfo.src}): plocha {fmt(sharpInfo.area / 1e4, 1)} ha.</p>}
+      <Stats rows={[
+        [e ? 'Dno u hráze (syntetické)' : 'Pata hráze (koryto)', `${fmt(r.zFoot, 2)} m n. m.`],
+        ['Koruna hráze', `${fmt(r.crestLevel, 2)} m n. m.`],
+        ['Max. hladina bez přelivu', `${fmt(r.maxLevel, 2)} m n. m.`],
+        ['Hloubka u hráze', `${fmt(level - r.zFoot, 1)} m`],
+        ['Zatopená plocha', `${fmt(at.area / 1e4, 1)} ha`],
+        ['Objem nádrže', `${fmt(at.volume / 1e6, 3)} mil. m³`],
+        ['Délka hráze v koruně', `${fmt(r.dam.crestLength)} m`],
+        !e && ['Objem sypané hráze (orient.)', `${fmt(r.dam.fillVolume / 1e6, 2)} mil. m³`],
+        !e && ['Strana nádrže', r.sideMethod === 'flow' ? `proti proudu${r.flowName ? ` (${r.flowName})` : ''} – směr toku DIBAVOD` : SIDE[r.sideMethod] ?? 'zadaná ručně'],
+      ]} />
+      <h3>Čára zatopených ploch a objemů</h3>
+      <Chart deps={[r, level]} draw={(el) => lineChart(el, {
+        x: r.curve.h, xLabel: 'hladina [m n. m.]', marker: level, xFmt: (v) => fmt(v),
+        series: [
+          { y: r.curve.area.map((a) => a / 1e4), color: '#2a9d8f', label: 'plocha [ha]' },
+          { y: r.curve.volume.map((v) => v / 1e6), color: '#1f63c6', label: 'objem [mil. m³]', axis: 'right' },
+        ],
+      })} />
+      <div className="row">
+        <button className="ghost" onClick={engine.exportCsv}>⬇ Čára H–A–V (CSV)</button>
+        <button className="ghost" onClick={engine.exportGeojson}>⬇ Zátopa (GeoJSON)</button>
+      </div>
+    </>
+  );
+}
+
+// ================================================================ 3 · dopady
+export function ImpactsPanel() {
+  const v = useApp((s) => s.impacts);
+  return (
+    <>
+      <p className="hint">Budovy RÚIAN a katastry obcí, které leží v zátopě při zvolené hladině.</p>
+      <Impacts v={v} label="Zjistit budovy a obce (RÚIAN)" onRun={engine.impacts} />
+    </>
+  );
+}
+
+// ================================================================ 4 · přítok a plnění
+export function FillPanel() {
+  const ws = useApp((s) => s.ws);
+  const wsError = useApp((s) => s.wsError);
+  const analogs = useApp((s) => s.analogs);
+  const station = useApp((s) => s.params.station);
+  const fill = useApp((s) => s.fill);
+  const busy = useApp((s) => s.fillBusy);
+  const st = analogs[+station];
+  return (
+    <>
+      {wsError ? <Warn>{wsError}</Warn> : !ws ? <p className="hint"><Spinner /> Hledám povodí a vodoměrné stanice…</p>
+        : ws.none ? <p className="hint">Profil leží mimo připravená povodí ČHMÚ – zadejte plochu povodí ručně.</p>
+          : <p className="hint">Povodí ČHMÚ <b>{ws.chp}</b> ({ws.tok ?? '–'}): plocha k profilu ≈ <b>{fmt(ws.area.est, 1)} km²</b> ({fmt(ws.area.min, 1)}–{fmt(ws.area.max, 1)}).</p>}
+      <Tributaries />
+      <h3>Plnění nádrže</h3>
+      <div className="grid2">
+        <Field k="station" label="Analogová stanice ČHMÚ" onChange={engine.stationChanged} help="Průtoky se přenesou poměrem ploch povodí. ★ = stanice přímo v povodí nádrže">
+          {!analogs.length && <option value="0">…</option>}
+          {analogs.map((s, i) => <option key={s.id} value={i}>{s.inBasin ? '★ ' : ''}{s.nazev} ({s.tok}), {fmt(s.plocha, 0)} km², {fmt(s.distKm, 0)} km{s.daily ? '' : ' – bez denní řady'}</option>)}
+        </Field>
+        <Field k="area" label="Plocha povodí v profilu [km²]" type="number" step="0.1" onChange={engine.areaChanged} />
+        <Field k="mzp" label="MZP – odtok při plnění [m³/s]" type="number" step="0.001" onChange={engine.mzpChanged} help="Minimální zůstatkový průtok pod hrází; výchozí hodnota z Q355" />
+        <Field k="evap" label="Výpar z hladiny [mm/rok]" type="number" step="10" />
+      </div>
+      {fill && (
+        <Stats rows={[
+          ['Qa stanice / v profilu', `${fmt(fill.qaStation, 3)} / ${fmt(fill.qaSite, 3)} m³/s`],
+          ['Q355 v profilu', `${fmt(fill.q355, 3)} m³/s`],
+          ['Doba plnění z průměru (Qa − MZP)', `${fmt(fill.days)} dní`],
+        ]} />
+      )}
+      <button className="primary" onClick={engine.simulateFill} disabled={!st || busy || st.daily === false}>
+        {busy ? <><Spinner /> Simuluji…</> : 'Simulovat plnění z denní řady ČHMÚ'}
+      </button>
+      {st && st.daily === false && <p className="hint center">Pro tuto stanici není denní řada k dispozici – zvolte jinou.</p>}
+      {fill?.stats && (
+        <>
+          <Stats rows={[
+            [`Simulací (start každý měsíc od ${fill.stats.start})`, fill.stats.runs],
+            ['Medián doby plnění', `${fmt(fill.stats.median)} dní`],
+            ['90 % případů do', `${fmt(fill.stats.p90)} dní`],
+            ['Nejkratší / nejdelší', `${fmt(fill.stats.min)} / ${fmt(fill.stats.max)} dní`],
+            ['Nenaplněno do konce řady', fill.stats.unfilled],
+          ]} />
+          <Chart deps={[fill.hist]} draw={(el) => histogram(el, fill.hist, { xLabel: 'doba plnění [dny]' })} />
+        </>
+      )}
+    </>
+  );
+}
+
+function Tributaries() {
+  const t = useApp((s) => s.trib);
+  const sel = useApp((s) => s.tribSel);
+  if (!t) return null;
+  if (t.loading) return <p className="hint"><Spinner /> {t.loading}</p>;
+  if (t.error) return <p className="hint">{t.error}</p>;
+  const { sum, qs } = t;
+  const ctx = { sum, qs, sel, minA: Math.max(0.5, sum.total * 0.003) };
+  return (
+    <>
+      <h3>Vodní toky v povodí nádrže</h3>
+      <p className="hint">
+        Hráz přehrazuje tok <b>{t.main}</b>{t.crossing ? '' : ` (osa síť nekříží, nejbližší úsek ${fmt(t.dist)} m)`}.
+        Povodí podle DIBAVOD <b>{fmt(t.total, 1)} km²</b>{t.wsArea ? ` (ČHMÚ ${fmt(t.wsArea, 1)} km²)` : ''}, {t.count} toků ({t.named} pojmenovaných), {fmt(t.totalLen / 1000, 0)} km koryt.
+        {qs ? ` Průtoky přítoků ze specifického odtoku stanice ${t.qsStation} (${fmt(qs * 1000, 1)} l/s/km²).` : ''}
+        {t.minOrder > 1 ? ` V mapě jen toky od ${t.minOrder}. řádu (Strahler).` : ''}
+      </p>
+      <div className="trib">
+        <div className="t-row t-head"><span>tok – kliknutím ukáže v mapě</span><span>km</span><span>km²</span><span>%</span><span>Qa m³/s</span></div>
+        <ul>{sum.roots.map((e) => <TribNode key={e.tok} e={e} depth={0} c={ctx} />)}</ul>
+      </div>
+      {t.stations.length ? (
+        <details className="sub-details">
+          <summary>Vodoměrné stanice v povodí ({t.stations.length})</summary>
+          <Stats rows={t.stations.map((s) => [`${s.nazev} (${s.tok})`, `${fmt(s.plocha, 1)} km²${s.qa ? ` · Qa ${fmt(s.qa, 3)} m³/s` : ''}`])} />
+        </details>
+      ) : <p className="hint">V povodí není vodoměrná stanice ČHMÚ – průtoky se přenášejí z analogového povodí.</p>}
+    </>
+  );
+}
+
+function TribRow({ e, c }) {
+  const { sum, qs, sel } = c;
+  return (
+    <span className={`t-row${e.tok === sum.main ? ' t-main' : ''}${sel === e.tok ? ' sel' : ''}`}>
+      <span><i className="sw" style={{ background: tribColor(e, sum) }} />{e.name}</span>
+      <span>{fmt(e.length / 1000, 1)}</span><span>{fmt(e.area, 1)}</span>
+      <span>{fmt(100 * e.area / sum.total, e.area / sum.total < 0.1 ? 1 : 0)}</span>
+      <span>{qs ? fmt(qs * e.area, e.area * qs < 1 ? 3 : 2) : '–'}</span>
+    </span>
+  );
+}
+function TribNode({ e, depth, c }) {
+  const kids = e.children.filter((k) => k.area >= c.minA);
+  const rest = e.children.filter((k) => k.area < c.minA);
+  const click = (ev) => { ev.preventDefault(); engine.selectTok(e.tok); };
+  if (!kids.length && !rest.length) return <li><div className="t-leaf" onClick={click}><TribRow e={e} c={c} /></div></li>;
+  return (
+    <li>
+      <details open={depth < 1 || undefined}>
+        <summary onClick={(ev) => { if (!ev.target.closest('.tw')) click(ev); }}><i className="tw" /><TribRow e={e} c={c} /></summary>
+        <ul>
+          {kids.map((k) => <TribNode key={k.tok} e={k} depth={depth + 1} c={c} />)}
+          {rest.length > 0 && <li className="t-more">+ {rest.length} {plural(rest.length, 'menší přítok', 'menší přítoky', 'menších přítoků')} ({fmt(rest.reduce((a, k) => a + k.area, 0), 1)} km²)</li>}
+        </ul>
+      </details>
+    </li>
+  );
+}
+
+// ================================================================ 5 · protržení
+const VIEWS = [['hmax', 'max. hloubka'], ['arrival', 'příchod vlny'], ['h', 'okamžitá'], ['play', 'přehrávání']];
+export function BreakPanel() {
+  const st = useApp((s) => s.breakState);
+  const info = useApp((s) => s.breakInfo);
+  const bt = useApp((s) => s.breakT);
+  const outflow = useApp((s) => s.outflow);
+  const view = useApp((s) => s.params.view);
+  const imp = useApp((s) => s.breakImpacts);
+  const running = st === 'running';
+  const has = st === 'paused' || st === 'done';
+  return (
+    <>
+      <p className="hint">2D model mělké vody (local-inertial) pod hrází; průlom podle Froehlicha (2008).</p>
+      <div className="grid2">
+        <Field k="mode" label="Typ porušení" disabled={running}>
+          <option value="overtopping">sypaná – přelití</option><option value="piping">sypaná – vnitřní eroze</option><option value="instant">betonová – okamžité</option>
+        </Field>
+        <Field k="res2d" label="Rozlišení 2D modelu" disabled={running} help="Hrubší síť počítá rychleji">
+          <option value="10">10 m</option><option value="20">20 m</option><option value="40">40 m</option>
+        </Field>
+        <Field k="km" label="Dosah oblasti od hráze [km]" type="number" min="2" max="60" disabled={running} />
+        <Field k="hours" label="Délka simulace [h]" type="number" min="0.5" max="48" step="0.5" />
+      </div>
+      <div className="row">
+        <button className="danger grow" onClick={engine.startBreak} disabled={running}>{has ? 'Spustit znovu' : 'Spustit simulaci'}</button>
+        <button className="ghost" onClick={engine.pauseResume} disabled={st === 'idle' || st === 'done'}>{st === 'paused' ? '▶ Pokračovat' : '❚❚ Pozastavit'}</button>
+        <button className="ghost" onClick={engine.resetBreak} disabled={st === 'idle'} title="Smaže vodu z toku a vrátí zobrazení nádrže">Reset</button>
+      </div>
+      {running && bt && (
+        <div className="progress" title="simulovaný čas">
+          <div className="bar" style={{ width: `${Math.min(100, 100 * bt.t / bt.tEnd)}%` }} />
+          <span>{fmt(bt.t / 60)} / {fmt(bt.tEnd / 60)} min · výpočet {fmt(bt.wall / 1000, 1)} s</span>
+        </div>
+      )}
+      {info && (
+        <Stats rows={[
+          ['Objem vody Vw / výška hb', `${fmt(info.Vw / 1e6, 2)} mil. m³ / ${fmt(info.hb, 1)} m`],
+          ['Šířka průlomu (Froehlich 2008)', isFinite(info.breach.avgWidth) ? `${fmt(info.breach.avgWidth)} m` : 'celá hráz'],
+          ['Doba vzniku průlomu', `${fmt(info.breach.failureTime / 60)} min`],
+          ...Object.entries(info.peaks).map(([k, v]) => [`Qmax – ${k}`, `${fmt(v)} m³/s`]),
+        ]} />
+      )}
+      {has && (
+        <div className="seg" role="radiogroup" aria-label="Zobrazení výsledku">
+          {VIEWS.map(([k, t]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => engine.setView(k)}>{t}</button>)}
+        </div>
+      )}
+      {outflow && (
+        <Chart deps={[outflow]} draw={(el) => lineChart(el, { x: outflow.map((p) => p[0] / 3600), xLabel: 'čas [h]', series: [{ y: outflow.map((p) => p[1]), color: '#c4312b', label: 'výtok z nádrže [m³/s]' }] })} />
+      )}
+      {has && <Impacts v={imp} label="Zasažené budovy a obce (RÚIAN)" onRun={engine.breakImpacts} />}
+    </>
+  );
+}
+

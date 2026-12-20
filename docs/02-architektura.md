@@ -74,7 +74,10 @@ prehrady/
 │  │  ├─ hydro.js             povodí, stanice, denní průtoky (předpřipravená data)
 │  │  └─ riverData.js         načítání sítě toků DIBAVOD (topologie + dlaždice geometrie)
 │  └─ web/
-│     ├─ main.js              mapa (Leaflet), kreslení hráze, panely
+│     ├─ engine.js            mapa (Leaflet), kreslení hráze, worker, 3D, přehrávač – bez formulářů
+│     ├─ store.js             stav rozhraní (useSyncExternalStore): parametry, výsledky, stav
+│     ├─ ui/                  React komponenty: App (rozvržení, mapa, 3D, přehrávač, zápatí),
+│     │                       panels (kroky 1–5), common (graf, pole, sekce), About (zdroje, algoritmy)
 │     ├─ worker.js            výpočty mimo hlavní vlákno
 │     ├─ overlay.js           převzorkování rastru 5514 → mapa, barevné škály
 │     ├─ view3d.js           3D pohled (three.js, načítá se až na vyžádání)
@@ -129,6 +132,17 @@ Ve 2D se převzorkování mřížky 5514 do pixelů mapy spočte jednou (`gridPi
 krok jen přebarví `<canvas>` vrstvy (`CanvasOverlay`, bez kódování PNG) – ~30 ms na snímek
 (1400 px). Sonda a připnuté body ukazují hloubku v čase přehrávače. Vodní plocha má pevnou topologii (vrcholy terénní sítě), při
 každém kroku se přepíší jen výšky a barvy vrcholů → ~4 ms na snímek u 250 tis. vrcholů.
+
+## Rozhraní (React)
+
+Leaflet, worker a 3D zůstávají imperativní v `engine.js`; React (`src/web/ui`) vykresluje jen
+panely a ovládání. Obě strany sdílí malé úložiště `store.js`: engine do něj zapisuje výsledky
+(souhrn nádrže, přítoky, stav simulace, legenda, přehrávač, stav aplikace) a čte z něj
+parametry; komponenty se přihlašují selektory přes `useSyncExternalStore` a akce volají
+`engine.*`. Velká pole (mřížky, snímky vlny) ve store nejsou – drží je engine.
+
+Postup je rozdělen do pěti kroků (hráz → nádrž → dopady → přítok a plnění → protržení);
+kroky 2–5 jsou zamčené, dokud není spočtená zátopa, po výpočtu se panel sám přepne na nádrž.
 
 ## Strana nádrže
 

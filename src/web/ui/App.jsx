@@ -84,9 +84,8 @@ function Player() {
       <button className="play" onClick={engine.togglePlayback} title="Přehrát / pozastavit (mezerník)" aria-label={p.playing ? 'Pozastavit' : 'Přehrát'}>{p.playing ? '❚❚' : '▶'}</button>
       <input type="range" min={p.t0} max={p.t1} step="any" value={p.t} onChange={(e) => engine.seek(+e.target.value)} aria-label="Čas vlny" />
       <span className="tlabel">{min(p.t)} / {min(p.t1)}</span>
-      <Field k="speed" label="">
-        <option value="60">1 min/s</option><option value="180">3 min/s</option><option value="600">10 min/s</option><option value="1800">30 min/s</option>
-      </Field>
+      <Field k="speed" label="" help="Rychlost přehrávání (minut simulace za sekundu)"
+        options={[['60', '1×', '1 min/s'], ['180', '3×', '3 min/s'], ['600', '10×', '10 min/s'], ['1800', '30×', '30 min/s']]} />
       <Field k="loop" type="checkbox" label="smyčka" />
     </div>
   );
@@ -103,12 +102,10 @@ function View3D() {
       <div className="v3-bar">
         <b>3D pohled</b>
         <label>Převýšení <input type="range" min="1" max="10" step="0.5" value={exag} onChange={(e) => { store.set((s) => ({ params: { ...s.params, v3exag: e.target.value } })); engine.setExaggeration(+e.target.value); }} /> <span className="v3-exag">{exag}×</span></label>
-        <Field k="v3base" label="Podklad" onChange={engine.set3DTexture}>
-          <option value="ZTM">mapa ZTM</option><option value="ORTOFOTO">ortofoto</option><option value="">bez podkladu</option>
-        </Field>
-        <Field k="v3water" label="Voda" onChange={engine.update3DWater}>
-          <option value="auto">nádrž / vlna</option><option value="reservoir">nádrž před průlomem</option><option value="none">skrýt</option>
-        </Field>
+        <Field k="v3base" label="" help="Podklad terénu" onChange={engine.set3DTexture}
+          options={[['ZTM', 'mapa'], ['ORTOFOTO', 'ortofoto'], ['', 'bez podkladu']]} />
+        <Field k="v3water" label="" help="Zobrazená voda" onChange={engine.update3DWater}
+          options={[['auto', 'nádrž / vlna'], ['reservoir', 'před průlomem', 'nádrž před průlomem'], ['none', 'bez vody']]} />
         <Field k="v3rivers" type="checkbox" label="přítoky" onChange={engine.set3DOverlays} />
         <button className={`ghost${probeMode ? ' on' : ''}`} onClick={() => engine.setProbeMode(!probeMode)} title="Kliknutím do 3D připnete bod s hloubkou">📍 Připínat body</button>
         <button className="ghost" onClick={engine.open3D} title="Načte výřez podle aktuálního zobrazení 2D mapy">Výřez z mapy</button>

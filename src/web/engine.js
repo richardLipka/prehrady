@@ -19,6 +19,13 @@ import { refineFlood, shorelines } from '../core/shoreline.js';
 import { store, P, setStatus } from './store.js';
 
 export const fmt = (v, d = 0) => (v == null || !isFinite(v) ? '–' : v.toLocaleString('cs-CZ', { minimumFractionDigits: d, maximumFractionDigits: d }));
+/** Doba v sekundách čitelně: 40 s, 12 min, 2 h 05 min. */
+export const fmtDur = (t) => {
+  if (t == null || !isFinite(t)) return '–';
+  if (t < 60) return `${Math.round(t)} s`;
+  const m = Math.round(t / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+};
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const status = setStatus;
 const set = store.set;
@@ -485,7 +492,7 @@ function probeAt(ll) {
       const hm = D.hmax?.[j], ar = D.arrival?.[j];
       const parts = [`${play ? 'v čase' : 'teď'} <b>${fmt(hn, 2)} m</b>${hn > 0.01 && zt != null ? ` (hladina ${fmt(zt + hn, 2)})` : ''}`];
       if (hm != null) parts.push(`max ${fmt(hm, 2)} m`);
-      if (ar != null) parts.push(ar === ar ? `příchod vlny ${fmt(ar / 60)} min` : 'vlna nedorazila');
+      if (ar != null) parts.push(ar === ar ? `první zaplavení za ${fmtDur(ar)}` : 'nezaplaveno');
       lines.push(`Vlna (t = ${fmt(tNow / 60)} min): ${parts.join(', ')}${zt != null ? `; terén ${fmt(zt, 2)} m n. m.` : ''}`);
       short.push(play ? `vlna ${fmt(hn, 1)} m (max ${fmt(hm ?? hn, 1)})` : `vlna ${fmt(hm ?? hn, 1)} m${ar === ar && ar != null ? `, ${fmt(ar / 60)} min` : ''}`);
     }
@@ -836,32 +843,59 @@ function depthArray() {
   }
   return { depth: d, bbox: bb };
 }
-async function impactsFor(grid, depth, bbox, key) {
+async function impactsFor(grid, depth, bbox, key, arrival = null) {
   const ok = current();
   set({ [key]: { loading: true } });
   try {
     const [bud, obce] = await Promise.all([queryLayer('stavebniObjekt', bbox, { maxFeatures: 60000 }), queryLayer('obec', bbox)]);
     if (!ok()) return;
-    const fl = floodedBuildings(bud, grid, depth);
+    const fl = floodedBuildings(bud, grid, depth, arrival);
     const ppl = estimatePeople(fl);
     const sum = summarizeBuildings(fl);
-    const areas = areaByMunicipality(obce, grid, depth);
+    const areas = areaByMunicipality(obce, grid, depth, arrival);
     if (S.buildings) map.removeLayer(S.buildings);
     S.buildings = L.layerGroup(fl.map((b) => {
       const geom = b.feature.geometry;
       const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
       return L.polygon(polys.map((rings) => rings.map((ring) => ring.map((p) => toWgs(...p).reverse()))), { color: '#c4312b', weight: 1, fillOpacity: 0.7 })
-        .bindTooltip(`${esc(ZPUSOB_VYUZITI[b.feature.properties.zpusobvyuzitikod] ?? 'budova')} · č. ${esc(b.feature.properties.cisladomovni ?? '–')} · hloubka ${fmt(b.maxDepth, 1)} m`);
+        .bindTooltip(`${esc(ZPUSOB_VYUZITI[b.feature.properties.zpusobvyuzitikod] ?? 'budova')} · č. ${esc(b.feature.properties.cisladomovni ?? '–')} · hloubka ${fmt(b.maxDepth, 1)} m${b.arrival != null ? ` · zaplavena za ${fmtDur(b.arrival)}` : ''}`);
     })).addTo(map);
     const uses = Object.entries(sum.byUse).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, n]) => [ZPUSOB_VYUZITI[k] ?? k, n]);
-    set({ [key]: { data: { buildings: fl.length, dwellings: ppl.dwellings, people: ppl.people, byDepth: sum.byDepth.slice(1), uses, areas: areas.map((o) => [o.nazev, o.area]) } } });
+    // čas prvního zaplavení (vlna): nejdřív zasažená budova a počet budov zaplavených do 15 / 30 / 60 min
+    let first = null;
+    if (arrival) {
+      const ts = fl.map((b) => b.arrival).filter((t) => t != null).sort((a, b) => a - b);
+      first = { t: ts[0] ?? null, within: [15, 30, 60].map((m) => [m, ts.filter((t) => t <= m * 60).length]) };
+    }
+    set({ [key]: { data: { buildings: fl.length, dwellings: ppl.dwellings, people: ppl.people, byDepth: sum.byDepth.slice(1), uses, first, areas: areas.map((o) => [o.nazev, o.area, o.arrival]) } } });
   } catch (e) { if (ok()) set({ [key]: { error: e.message } }); }
 }
 function impacts() { const { depth, bbox } = depthArray(); impactsFor(S.res.grid, depth, bbox, 'impacts'); }
+/**
+ * Buňky nádrže ve 2D síti: počáteční voda a k ní napojené buňky s terénem pod hladinou.
+ * Hrubá síť 2D modelu okraj nádrže nezachytí přesně – břehové buňky pod hladinou se zaplaví
+ * v prvních sekundách a jinak by vypadaly jako „první zaplavené“ budovy a obce u nádrže.
+ */
+function reservoirCells(D) {
+  if (D.inRes) return D.inRes;
+  const g = D.grid, W = g.width, H = g.height, lvl = store.get().outflow?.[0]?.[2];
+  const m = Uint8Array.from(D.initialWet, (v) => (v ? 1 : 0));
+  if (lvl != null && D.z) {
+    const q = [];
+    for (let i = 0; i < m.length; i++) if (m[i]) q.push(i);
+    while (q.length) {
+      const i = q.pop(), c = i % W, r = (i - c) / W;
+      for (const j of [c > 0 ? i - 1 : -1, c < W - 1 ? i + 1 : -1, r > 0 ? i - W : -1, r < H - 1 ? i + W : -1]) {
+        if (j >= 0 && !m[j] && D.z[j] < lvl) { m[j] = 1; q.push(j); }
+      }
+    }
+  }
+  return (D.inRes = m);
+}
 function breakImpacts() {
-  const D = S.dambreak, g = D.grid;
-  const depth = Float32Array.from(D.hmax, (v, i) => (v > 0.05 && !D.initialWet[i] ? v : NaN));
-  impactsFor(g, depth, g.bbox, 'breakImpacts');
+  const D = S.dambreak, g = D.grid, inRes = reservoirCells(D);
+  const depth = Float32Array.from(D.hmax, (v, i) => (v > 0.05 && !inRes[i] ? v : NaN));
+  impactsFor(g, depth, g.bbox, 'breakImpacts', D.arrival);
 }
 
 // ================================================================ plnění
@@ -1112,7 +1146,7 @@ async function showBreakRaster(kind) {
   let color;
   if (kind === 'h') color = (i) => (D.h[i] > 0.05 ? depthColor(D.h[i], 10) : null);
   else if (kind === 'hmax') color = (i) => (D.hmax[i] > 0.05 && !D.initialWet[i] ? depthColor(D.hmax[i], 10) : null);
-  else color = (i) => (D.arrival[i] === D.arrival[i] ? timeColor(D.arrival[i], hrs * 3600) : null);
+  else { const inRes = reservoirCells(D); color = (i) => (D.arrival[i] === D.arrival[i] && !inRes[i] ? timeColor(D.arrival[i], hrs * 3600) : null); }
   const { canvas, bounds } = renderGrid(g, color, null, 1400);
   const url = await canvasUrl(canvas);
   if (S.dambreak !== D) { URL.revokeObjectURL(url); return; }
@@ -1121,7 +1155,7 @@ async function showBreakRaster(kind) {
   S.overlay._url = url;
   const stops = kind === 'arrival' ? [0, 0.25, 0.5, 0.75, 1].map((f) => [timeColor(f * hrs * 3600, hrs * 3600), `${fmt(f * hrs * 60)} min`])
     : [0.5, 2, 5, 10].map((d) => [depthColor(d, 10), `${fmt(d, 1)} m`]);
-  set({ legend: { title: kind === 'arrival' ? 'Čas příchodu vlny' : kind === 'hmax' ? 'Max. hloubka vlny' : 'Hloubka v čase', stops } });
+  set({ legend: { title: kind === 'arrival' ? 'Čas prvního zaplavení (> 10 cm)' : kind === 'hmax' ? 'Max. hloubka vlny' : 'Hloubka v čase', stops } });
 }
 let drawingFrame = false;
 async function onFrame(m) {

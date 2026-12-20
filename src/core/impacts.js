@@ -10,36 +10,37 @@ const polysOf = (geom) => geom.type === 'Polygon' ? [geom.coordinates] : geom.ty
  * @param {object} fc GeoJSON polygonů budov (EPSG:5514)
  * @param {import('./grid.js').Grid} grid
  * @param {Float32Array} depth hloubky (NaN = sucho)
- * @returns {{feature:object, maxDepth:number}[]}
+ * @param {Float32Array} [arrival] čas prvního zaplavení buněk [s] (NaN = nezaplaveno) – vlna
+ * @returns {{feature:object, maxDepth:number, arrival?:number|null}[]}
  */
-export function floodedBuildings(fc, grid, depth) {
+export function floodedBuildings(fc, grid, depth, arrival = null) {
   const out = [];
   for (const f of fc.features) {
-    let maxD = 0, any = false;
+    let maxD = 0, any = false, first = Infinity;
+    const hit = (i) => { const d = depth[i]; if (d > 0) { any = true; if (d > maxD) maxD = d; if (arrival && arrival[i] < first) first = arrival[i]; } };
     for (const rings of polysOf(f.geometry)) {
-      fillPolygon(grid, rings, (i) => { const d = depth[i]; if (d > 0) { any = true; if (d > maxD) maxD = d; } });
+      fillPolygon(grid, rings, hit);
       // malé budovy (menší než buňka): vzorek v prvním vrcholu a těžišti
       const ring = rings[0];
       let cx = 0, cy = 0;
       for (const p of ring) { cx += p[0]; cy += p[1]; }
       for (const [x, y] of [[cx / ring.length, cy / ring.length], ring[0]]) {
         const i = grid.indexOf(x, y);
-        const d = i >= 0 ? depth[i] : NaN;
-        if (d > 0) { any = true; if (d > maxD) maxD = d; }
+        if (i >= 0) hit(i);
       }
     }
-    if (any) out.push({ feature: f, maxDepth: maxD });
+    if (any) out.push({ feature: f, maxDepth: maxD, ...(arrival ? { arrival: isFinite(first) ? first : null } : {}) });
   }
   return out;
 }
 
-/** Zatopená plocha v jednotlivých obcích (RÚIAN obec, EPSG:5514). */
-export function areaByMunicipality(obce, grid, depth) {
+/** Zatopená plocha v jednotlivých obcích (RÚIAN obec, EPSG:5514); s `arrival` i čas prvního zaplavení obce. */
+export function areaByMunicipality(obce, grid, depth, arrival = null) {
   const res = [];
   for (const f of obce.features) {
-    let n = 0;
-    for (const rings of polysOf(f.geometry)) fillPolygon(grid, rings, (i) => { if (depth[i] > 0) n++; });
-    if (n) res.push({ kod: f.properties.kod, nazev: f.properties.nazev, area: n * grid.cellArea });
+    let n = 0, first = Infinity;
+    for (const rings of polysOf(f.geometry)) fillPolygon(grid, rings, (i) => { if (depth[i] > 0) { n++; if (arrival && arrival[i] < first) first = arrival[i]; } });
+    if (n) res.push({ kod: f.properties.kod, nazev: f.properties.nazev, area: n * grid.cellArea, ...(arrival ? { arrival: isFinite(first) ? first : null } : {}) });
   }
   return res.sort((a, b) => b.area - a.area);
 }

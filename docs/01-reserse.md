@@ -255,42 +255,60 @@ vlny, tedy přesně výstupy této aplikace (zde jen orientačně).
 
 ## 5. Literatura
 
-- Khazaei B., Read L. K., Casali M., Sampson K. M., Yates D. N. (2022): GLOBathy, the global lakes bathymetry dataset. *Scientific Data* 9, 36. doi:10.1038/s41597-022-01132-9
-- Messager M. L. et al. (2016): Estimating the volume and age of water stored in global lakes using a geo-statistical approach (HydroLAKES). *Nature Communications* 7, 13603.
-- Lehner B. et al. (2011): High-resolution mapping of the world's reservoirs and dams for sustainable river-flow management (GRanD). *Frontiers in Ecology and the Environment* 9(9), 494–502.
-- Hollister J. W., Milstead W. B., Urrutia M. A. (2011): Predicting maximum lake depth from surrounding topography. *PLoS ONE* 6(9), e25764.
-- ČÚZK (2022): ZABAGED® Výškopis – Vrstevnice, technická zpráva. https://geoportal.cuzk.gov.cz/Dokumenty/TECHNICKA_ZPRAVA_ZABAGED-Vyskopis-Vrstevnice.pdf
-- Lorensen W. E., Cline H. E. (1987): Marching cubes: a high resolution 3D surface construction algorithm. *SIGGRAPH Computer Graphics* 21(4), 163–169.
-- Strahler A. N. (1957): Quantitative analysis of watershed geomorphology. *Transactions AGU* 38(6), 913–920.
+Seznam se generuje ze `src/web/refs.js` (`node tools/gen-literatura.mjs`); stejný seznam ukazuje aplikace v dialogu „O aplikaci → Literatura“.
 
-- Amanatides, J., Woo, A. (1987): A fast voxel traversal algorithm for ray tracing. Eurographics '87.
-- Audusse, E. et al. (2004): A fast and stable well-balanced scheme with hydrostatic reconstruction for shallow water flows. SIAM J. Sci. Comput. 25(6).
-- Barnes, R., Lehman, C., Mulla, D. (2014): Priority-Flood: An optimal depression-filling and watershed-labeling algorithm for digital elevation models. Computers & Geosciences 62, 117–127. doi:10.1016/j.cageo.2013.04.024
-- Bates, P. D., Horritt, M. S., Fewtrell, T. J. (2010): A simple inertial formulation of the shallow water equations for efficient two-dimensional flood inundation modelling. J. Hydrol. 387, 33–45.
-- Brodtkorb, A. R., Sætra, M. L., Altinakar, M. (2012): Efficient shallow water simulations on GPUs. Computers & Fluids 55.
-- de Almeida, G. A. M., Bates, P., Freer, J. E., Souvignet, M. (2012): Improving the stability of a simple formulation of the shallow water equations for 2-D flood modeling. Water Resour. Res. 48, W05528.
-- Fread, D. L. (1984): DAMBRK: The NWS Dam-Break Flood Forecasting Model. NOAA/NWS.
-- Fread, D. L. (1988): BREACH: An Erosion Model for Earthen Dam Failures. NOAA/NWS.
-- Froehlich, D. C. (1995): Peak outflow from breached embankment dam. J. Water Resour. Plann. Manage. 121(1).
-- Froehlich, D. C. (2008): Embankment dam breach parameters and their uncertainties. J. Hydraul. Eng. 134(12).
-- Froehlich, D. C. (2016): Predicting peak discharge from gradually breached embankment dam. J. Hydrol. Eng. 21(11). doi:10.1061/(ASCE)HE.1943-5584.0001424
-- Guidolin, M. et al. (2016): A weighted cellular automata 2D inundation model for rapid flood analysis. Environ. Model. Softw. 84.
-- Kurganov, A., Petrova, G. (2007): A second-order well-balanced positivity preserving central-upwind scheme for the Saint-Venant system. Commun. Math. Sci. 5(1).
-- MacDonald, T. C., Langridge-Monopolis, J. (1984): Breaching characteristics of dam failures. J. Hydraul. Eng. 110(5).
-- Morales-Hernández, M. et al. (2021): TRITON: A multi-GPU open source 2D hydrodynamic flood model. Environ. Model. Softw. 141.
-- Néelz, S., Pender, G. (2013): Benchmarking the latest generation of 2D hydraulic modelling packages. Environment Agency, SC120002.
-- Planchon, O., Darboux, F. (2002): A fast, simple and versatile algorithm to fill the depressions of digital elevation models. Catena 46, 159–176.
-- Ritter, A. (1892): Die Fortpflanzung der Wasserwellen. Z. Verein Deutscher Ingenieure 36.
-- Soille, P., Gratin, C. (1994): An efficient algorithm for drainage network extraction on DEMs. J. Visual Commun. Image Represent. 5(2).
-- Stoker, J. J. (1957): Water Waves. Interscience.
-- Stocks, M., Stocks, R., Lu, B., Cheng, C., Blakers, A. (2021): Global atlas of closed-loop pumped hydro energy storage. Joule 5(1) – automatické vyhledávání profilů nádrží z DMR.
-- Toro, E. F. (2001): Shock-Capturing Methods for Free-Surface Shallow Flows. Wiley.
-- Wahl, T. L. (1998): Prediction of Embankment Dam Breach Parameters – A Literature Review and Needs Assessment. USBR DSO-98-004.
-- Wahl, T. L. (2004): Uncertainty of predictions of embankment dam breach parameters. J. Hydraul. Eng. 130(5).
-- Wang, L., Liu, H. (2006): An efficient method for identifying and filling surface depressions in DEMs. Int. J. Geogr. Inf. Sci. 20(2).
-- Webby, M. G. (1996): Discussion of „Peak outflow from breached embankment dam“. J. Water Resour. Plann. Manage. 122(4).
-- Xia, X. et al. (2019): A new numerical scheme for HiPIMS. Environ. Model. Softw.
-- Xu, Y., Zhang, L. M. (2009): Breaching parameters for earth and rockfill dams. J. Geotech. Geoenviron. Eng. 135(12).
-- ČSN 75 1400 Hydrologické údaje povrchových vod; ČSN 75 2410 Malé vodní nádrže; ČSN 75 2935 Posuzování bezpečnosti vodních děl při povodních.
-- Nařízení vlády č. 401/2015 Sb. (minimální zůstatkový průtok); zákon č. 254/2001 Sb. (vodní zákon).
-- MZe: Generel lokalit pro akumulaci povrchových vod (2011, aktualizace 2020); VÚV TGM – socioekonomické dopady LAPV (heis.vuv.cz).
+### Zátopa, terén a vizualizace
+
+- Barnes R., Lehman C., Mulla D. (2014): *Priority-flood: An optimal depression-filling and watershed-labeling algorithm for digital elevation models*. Computers & Geosciences 62, 117–127. [doi:10.1016/j.cageo.2013.04.024](https://doi.org/10.1016/j.cageo.2013.04.024)
+- Wang L., Liu H. (2006): *An efficient method for identifying and filling surface depressions in digital elevation models for hydrologic analysis and modelling*. International Journal of Geographical Information Science 20(2), 193–213. [doi:10.1080/13658810500433453](https://doi.org/10.1080/13658810500433453)
+- Planchon O., Darboux F. (2002): *A fast, simple and versatile algorithm to fill the depressions of digital elevation models*. Catena 46(2–3), 159–176. [doi:10.1016/S0341-8162(01)00164-3](https://doi.org/10.1016/S0341-8162(01)00164-3)
+- Soille P., Gratin C. (1994): *An efficient algorithm for drainage network extraction on DEMs*. Journal of Visual Communication and Image Representation 5(2), 181–189. [doi:10.1006/jvci.1994.1017](https://doi.org/10.1006/jvci.1994.1017)
+- Strahler A. N. (1957): *Quantitative analysis of watershed geomorphology*. Transactions, American Geophysical Union 38(6), 913–920. [doi:10.1029/TR038i006p00913](https://doi.org/10.1029/TR038i006p00913)
+- Lorensen W. E., Cline H. E. (1987): *Marching cubes: A high resolution 3D surface construction algorithm*. ACM SIGGRAPH Computer Graphics 21(4), 163–169. [doi:10.1145/37402.37422](https://doi.org/10.1145/37402.37422)
+- Amanatides J., Woo A. (1987): *A fast voxel traversal algorithm for ray tracing*. Eurographics ’87, 3–10.
+- Stocks M., Stocks R., Lu B., Cheng C., Blakers A. (2021): *Global atlas of closed-loop pumped hydro energy storage*. Joule 5(1), 270–284. [doi:10.1016/j.joule.2020.11.015](https://doi.org/10.1016/j.joule.2020.11.015)
+- ČÚZK (2022): *ZABAGED® Výškopis – Vrstevnice, technická zpráva*. Český úřad zeměměřický a katastrální. <https://geoportal.cuzk.gov.cz/Dokumenty/TECHNICKA_ZPRAVA_ZABAGED-Vyskopis-Vrstevnice.pdf>
+
+### Batymetrie a objemy nádrží
+
+- Khazaei B., Read L. K., Casali M., Sampson K. M., Yates D. N. (2022): *GLOBathy, the global lakes bathymetry dataset*. Scientific Data 9, 36. [doi:10.1038/s41597-022-01132-9](https://doi.org/10.1038/s41597-022-01132-9)
+- Messager M. L., Lehner B., Grill G., Nedeva I., Schmitt O. (2016): *Estimating the volume and age of water stored in global lakes using a geo-statistical approach*. Nature Communications 7, 13603. [doi:10.1038/ncomms13603](https://doi.org/10.1038/ncomms13603)
+- Lehner B. et al. (2011): *High-resolution mapping of the world’s reservoirs and dams for sustainable river-flow management*. Frontiers in Ecology and the Environment 9(9), 494–502. [doi:10.1890/100125](https://doi.org/10.1890/100125)
+- Hollister J. W., Milstead W. B., Urrutia M. A. (2011): *Predicting maximum lake depth from surrounding topography*. PLoS ONE 6(9), e25764. [doi:10.1371/journal.pone.0025764](https://doi.org/10.1371/journal.pone.0025764)
+
+### Průlom hráze
+
+- Froehlich D. C. (1995): *Peak outflow from breached embankment dam*. Journal of Water Resources Planning and Management 121(1), 90–97. [doi:10.1061/(ASCE)0733-9496(1995)121:1(90)](https://doi.org/10.1061/(ASCE)0733-9496(1995)121:1(90))
+- Froehlich D. C. (2008): *Embankment dam breach parameters and their uncertainties*. Journal of Hydraulic Engineering 134(12), 1708–1721. [doi:10.1061/(ASCE)0733-9429(2008)134:12(1708)](https://doi.org/10.1061/(ASCE)0733-9429(2008)134:12(1708))
+- Froehlich D. C. (2016): *Predicting peak discharge from gradually breached embankment dam*. Journal of Hydrologic Engineering 21(11), 04016041. [doi:10.1061/(ASCE)HE.1943-5584.0001424](https://doi.org/10.1061/(ASCE)HE.1943-5584.0001424)
+- MacDonald T. C., Langridge-Monopolis J. (1984): *Breaching characteristics of dam failures*. Journal of Hydraulic Engineering 110(5), 567–586. [doi:10.1061/(ASCE)0733-9429(1984)110:5(567)](https://doi.org/10.1061/(ASCE)0733-9429(1984)110:5(567))
+- Webby M. G. (1996): *Discussion of „Peak outflow from breached embankment dam“*. Journal of Water Resources Planning and Management 122(4), 316–317. [doi:10.1061/(ASCE)0733-9496(1996)122:4(316)](https://doi.org/10.1061/(ASCE)0733-9496(1996)122:4(316))
+- Wahl T. L. (1998): *Prediction of embankment dam breach parameters – a literature review and needs assessment*. U.S. Bureau of Reclamation, DSO-98-004. <https://damsafety.org/content/prediction-embankment-dam-breach-parameters-literature-review-and-needs-assessment>
+- Wahl T. L. (2004): *Uncertainty of predictions of embankment dam breach parameters*. Journal of Hydraulic Engineering 130(5), 389–397. [doi:10.1061/(ASCE)0733-9429(2004)130:5(389)](https://doi.org/10.1061/(ASCE)0733-9429(2004)130:5(389))
+- Xu Y., Zhang L. M. (2009): *Breaching parameters for earth and rockfill dams*. Journal of Geotechnical and Geoenvironmental Engineering 135(12), 1957–1970. [doi:10.1061/(ASCE)GT.1943-5606.0000162](https://doi.org/10.1061/(ASCE)GT.1943-5606.0000162)
+- Fread D. L. (1984): *DAMBRK: The NWS dam-break flood forecasting model*. National Weather Service, NOAA.
+- Fread D. L. (1988): *BREACH: An erosion model for earthen dam failures*. National Weather Service, NOAA.
+
+### Mělká voda a šíření vlny
+
+- Bates P. D., Horritt M. S., Fewtrell T. J. (2010): *A simple inertial formulation of the shallow water equations for efficient two-dimensional flood inundation modelling*. Journal of Hydrology 387(1–2), 33–45. [doi:10.1016/j.jhydrol.2010.03.027](https://doi.org/10.1016/j.jhydrol.2010.03.027)
+- de Almeida G. A. M., Bates P., Freer J. E., Souvignet M. (2012): *Improving the stability of a simple formulation of the shallow water equations for 2-D flood modeling*. Water Resources Research 48, W05528. [doi:10.1029/2011WR011570](https://doi.org/10.1029/2011WR011570)
+- Audusse E., Bouchut F., Bristeau M.-O., Klein R., Perthame B. (2004): *A fast and stable well-balanced scheme with hydrostatic reconstruction for shallow water flows*. SIAM Journal on Scientific Computing 25(6), 2050–2065. [doi:10.1137/S1064827503431090](https://doi.org/10.1137/S1064827503431090)
+- Kurganov A., Petrova G. (2007): *A second-order well-balanced positivity preserving central-upwind scheme for the Saint-Venant system*. Communications in Mathematical Sciences 5(1), 133–160. [doi:10.4310/CMS.2007.v5.n1.a6](https://doi.org/10.4310/CMS.2007.v5.n1.a6)
+- Brodtkorb A. R., Sætra M. L., Altinakar M. (2012): *Efficient shallow water simulations on GPUs: Implementation, visualization, verification, and validation*. Computers & Fluids 55, 1–12. [doi:10.1016/j.compfluid.2011.10.012](https://doi.org/10.1016/j.compfluid.2011.10.012)
+- Guidolin M. et al. (2016): *A weighted cellular automata 2D inundation model for rapid flood analysis*. Environmental Modelling & Software 84, 378–394. [doi:10.1016/j.envsoft.2016.07.008](https://doi.org/10.1016/j.envsoft.2016.07.008)
+- Morales-Hernández M. et al. (2021): *TRITON: A multi-GPU open source 2D hydrodynamic flood model*. Environmental Modelling & Software 141, 105034. [doi:10.1016/j.envsoft.2021.105034](https://doi.org/10.1016/j.envsoft.2021.105034)
+- Xia X., Liang Q., Ming X. (2019): *A full-scale fluvial flood modelling framework based on a high-performance integrated hydrodynamic modelling system (HiPIMS)*. Advances in Water Resources 132, 103392. [doi:10.1016/j.advwatres.2019.103392](https://doi.org/10.1016/j.advwatres.2019.103392)
+- Néelz S., Pender G. (2013): *Benchmarking the latest generation of 2D hydraulic modelling packages*. Environment Agency, report SC120002. <https://www.gov.uk/government/publications/benchmarking-the-latest-generation-of-2d-hydraulic-flood-modelling-packages>
+- Toro E. F. (2001): *Shock-capturing methods for free-surface shallow flows*. Wiley, Chichester.
+- Stoker J. J. (1957): *Water waves: The mathematical theory with applications*. Interscience, New York.
+- Ritter A. (1892): *Die Fortpflanzung der Wasserwellen*. Zeitschrift des Vereines Deutscher Ingenieure 36(33), 947–954.
+
+### Hydrologie, normy a předpisy
+
+- ČSN 75 1400: *Hydrologické údaje povrchových vod*. ÚNMZ.
+- ČSN 75 2410: *Malé vodní nádrže*. ÚNMZ.
+- ČSN 75 2935: *Posuzování bezpečnosti vodních děl při povodních*. ÚNMZ.
+- Nařízení vlády č. 401/2015 Sb.: *o ukazatelích a hodnotách přípustného znečištění povrchových vod… (minimální zůstatkový průtok)*. Sbírka zákonů. <https://www.zakonyprolidi.cz/cs/2015-401>
+- Zákon č. 254/2001 Sb.: *o vodách (vodní zákon)*. Sbírka zákonů. <https://www.zakonyprolidi.cz/cs/2001-254>
+- MZe (2011, aktualizace 2020): *Generel lokalit pro akumulaci povrchových vod*. Ministerstvo zemědělství; VÚV TGM – socioekonomické dopady LAPV. <https://heis.vuv.cz/>

@@ -1,7 +1,7 @@
 // Drobné sdílené komponenty rozhraní.
 import { useEffect, useRef, useState } from 'react';
 import { useApp, setParam } from '../store.js';
-import { fmt } from '../engine.js';
+import { fmt, fmtDur } from '../engine.js';
 
 /** Hostitel pro imperativní SVG graf z charts.js; překreslí se při změně deps i šířky. */
 export function Chart({ draw, deps, className = 'chart-host' }) {
@@ -16,9 +16,29 @@ export function Chart({ draw, deps, className = 'chart-host' }) {
   return <div ref={ref} className={className} />;
 }
 
-/** Vstup navázaný na parametr ve store. */
-export function Field({ k, label, help, onChange, children, ...rest }) {
+/**
+ * Vstup navázaný na parametr ve store. S `options` ([[hodnota, popisek, nápověda?], …]) se volba
+ * zobrazí jako řada přepínačů – všechny možnosti jsou vidět a vybírají se jedním kliknutím
+ * (rozbalovací seznam zůstává jen pro dlouhé seznamy).
+ */
+export function Field({ k, label, help, onChange, children, options, ...rest }) {
   const v = useApp((s) => s.params[k]);
+  if (options) {
+    const pick = (val) => { setParam(k, val); onChange?.(val); };
+    return (
+      <div className={`seg-field${label ? '' : ' bare'}`} title={help} role="radiogroup" aria-label={label || help}>
+        {label && <span>{label}</span>}
+        <div className="opts">
+          {options.map(([val, text, tip]) => (
+            <label key={val} className={String(v) === String(val) ? 'on' : ''} title={tip}>
+              <input type="radio" name={k} value={val} checked={String(v) === String(val)} disabled={rest.disabled} onChange={() => pick(val)} />
+              {text}
+            </label>
+          ))}
+        </div>
+      </div>
+    );
+  }
   const change = (e) => {
     const t = e.target;
     setParam(k, t.type === 'checkbox' ? t.checked : t.value);
@@ -79,9 +99,13 @@ export function Impacts({ v, label, onRun }) {
         ['Byty v obytných budovách', fmt(d.dwellings)],
         ['Odhad obyvatel (2,3 os./byt)', fmt(d.people)],
         ['Hloubka < 0,5 / 0,5–1,5 / 1,5–3 / > 3 m', d.byDepth.join(' / ')],
+        ...(d.first ? [
+          ['První zaplavená budova', d.first.t != null ? `za ${fmtDur(d.first.t)}` : '–'],
+          ['Budov zaplaveno do 15 / 30 / 60 min', d.first.within.map(([, n]) => fmt(n)).join(' / ')],
+        ] : []),
       ]} />
       {d.uses.length > 0 && <><h3>Podle využití</h3><ul className="list">{d.uses.map(([k, n]) => <li key={k}>{n} × {k}</li>)}</ul></>}
-      {d.areas.length > 0 && <><h3>Zatopená plocha v obcích</h3><ul className="list">{d.areas.map(([k, a]) => <li key={k}>{k}: {fmt(a / 1e4, 1)} ha</li>)}</ul></>}
+      {d.areas.length > 0 && <><h3>Zatopená plocha v obcích</h3><ul className="list">{d.areas.map(([k, a, t]) => <li key={k}>{k}: {fmt(a / 1e4, 1)} ha{t != null ? <span className="muted"> · zaplavení za {fmtDur(t)}</span> : ''}</li>)}</ul></>}
       <p className="hint">Budovy jsou v mapě zvýrazněny červeně (najetím zobrazíte detail).</p>
     </div>
   );

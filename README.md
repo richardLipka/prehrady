@@ -10,8 +10,8 @@ republice z otevřených dat:
 3. **Plnění:** plocha povodí z rozvodnic ČHMÚ, analogová vodoměrná stanice, denní průtoky
    1991–2025 (u zrušených stanic posledních 35 let měření) → rozdělení doby naplnění s ohledem na minimální zůstatkový průtok a výpar.
 4. **Protržení hráze:** parametry průlomu (Froehlich 2008), regresní kulminace a 2D model
-   šíření vlny (local inertial, LISFLOOD-FP) – animace hloubek, max. hloubky, časy příchodu,
-   zasažené budovy.
+   šíření vlny (local inertial, LISFLOOD-FP) – animace hloubek, max. hloubky, čas prvního
+   zaplavení, výtok z nádrže a pokles hladiny, zasažené budovy a obce s časem zaplavení.
 
 Podrobnosti: [docs/01-reserse.md](docs/01-reserse.md) (data, algoritmy, literatura, validace),
 [docs/02-architektura.md](docs/02-architektura.md) (struktura, datové struktury, paměť),

@@ -229,7 +229,11 @@ nádrže) i nový výpočet. Zastavení tak reaguje do ~0,3 s i při jemné mř�
 5. Plnění: povodí ČHMÚ v bodě paty → plocha → analogové stanice → denní řada → simulace;
    paralelně síť DIBAVOD → úsek pod hrází → přítoky, stanice v povodí → mapa a strom toků.
 6. Protržení: worker sestaví 2D úlohu na hrubší mřížce (10–40 m) pro nádrž + údolí pod hrází,
-   posílá snímky hloubek; na konci max. hloubky a časy příchodu → dopady stejně jako v bodě 4.
+   posílá snímky hloubek a řadu [čas, výtok z nádrže, hladina]; hladina se počítá z objemu vody
+   v buňkách nádrže přes čáru objemů (objem 2D sítě přepočtený na objem čáry při výchozí hladině).
+   Na konci max. hloubky a časy prvního zaplavení (hloubka > 10 cm) → dopady stejně jako v bodě 4,
+   navíc nejdřívější zaplavení každé budovy a obce. Buňky nádrže (počáteční voda a napojené buňky
+   s terénem pod hladinou – hrubá síť nezachytí břeh přesně) se z dopadů i mapy zaplavení vyřazují.
 
 ## Další kroky (návrh)
 

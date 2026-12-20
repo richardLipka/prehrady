@@ -1,7 +1,7 @@
 // Panely postupu: 1 hráz → 2 nádrž → 3 dopady → 4 přítok a plnění → 5 protržení.
 import { useMemo, useState } from 'react';
 import { useApp, store } from '../store.js';
-import { engine, fmt, tribColor } from '../engine.js';
+import { engine, fmt, fmtDur, tribColor } from '../engine.js';
 import { atLevel } from '../../core/reservoir.js';
 import { lineChart, histogram, profileChart } from '../charts.js';
 import { Chart, Field, Stats, Warn, Spinner, Impacts } from './common.jsx';
@@ -53,12 +53,10 @@ function NewDam() {
       <div className="grid2">
         <Field k="height" label="Výška hráze nad patou [m]" type="number" min="2" max="150" step="0.5" onChange={engine.paramsChanged} help="Výška koruny nad nejnižším bodem terénu v ose" />
         <Field k="freeboard" label="Bezpečnostní převýšení [m]" type="number" min="0" max="10" step="0.1" onChange={engine.paramsChanged} help="Rozdíl koruny a výchozí hladiny" />
-        <Field k="res" label="Rozlišení DMR" onChange={engine.paramsChanged} help="Jemnější rozlišení je přesnější, ale výpočet trvá déle">
-          <option value="2">2 m (DMR 5G)</option><option value="5">5 m (DMR 4G)</option><option value="10">10 m</option>
-        </Field>
-        <Field k="side" label="Strana nádrže" help="Automaticky podle směru toku DIBAVOD, jinak podle terénu">
-          <option value="auto">automaticky</option><option value="1">vlevo od osy</option><option value="-1">vpravo od osy</option>
-        </Field>
+        <Field k="res" label="Rozlišení DMR" onChange={engine.paramsChanged} help="Jemnější rozlišení je přesnější, ale výpočet trvá déle"
+          options={[['2', '2 m', 'DMR 5G – přesné, pomalejší'], ['5', '5 m', 'DMR 4G'], ['10', '10 m', 'rychlý náhled']]} />
+        <Field k="side" label="Strana nádrže" help="Automaticky podle směru toku DIBAVOD, jinak podle terénu"
+          options={[['auto', 'auto', 'podle směru toku, jinak terénu'], ['1', 'vlevo', 'vlevo od osy (ve směru kreslení)'], ['-1', 'vpravo', 'vpravo od osy (ve směru kreslení)']]} />
       </div>
       <Profile />
       <button className="primary" disabled={nPts < 2 || drawing || computing || breakRunning} onClick={engine.compute}>
@@ -316,7 +314,30 @@ function TribNode({ e, depth, c }) {
 }
 
 // ================================================================ 5 · protržení
-const VIEWS = [['hmax', 'max. hloubka'], ['arrival', 'příchod vlny'], ['h', 'okamžitá'], ['play', 'přehrávání']];
+/** Výtok z nádrže a pokles hladiny v čase (řada [t, Q, hladina] z 2D modelu). */
+function Drawdown({ outflow }) {
+  const lv = outflow.map((p) => p[2]).filter((v) => v != null && isFinite(v));
+  const l0 = lv[0], l1 = lv[lv.length - 1];
+  let qmax = 0, tq = 0;
+  for (const [t, q] of outflow) if (q > qmax) { qmax = q; tq = t; }
+  return (
+    <>
+      <Stats rows={[
+        ['Max. výtok z nádrže (model)', `${fmt(qmax)} m³/s za ${fmtDur(tq)}`],
+        ...(lv.length > 1 ? [['Hladina v nádrži', `${fmt(l0, 2)} → ${fmt(l1, 2)} m n. m. (pokles ${fmt(l0 - l1, 2)} m)`]] : []),
+      ]} />
+      <Chart deps={[outflow]} draw={(el) => lineChart(el, {
+        x: outflow.map((p) => p[0] / 3600), xLabel: 'čas [h]',
+        series: [
+          { y: outflow.map((p) => p[1]), color: '#c4312b', label: 'výtok [m³/s]' },
+          ...(lv.length > 1 ? [{ y: outflow.map((p) => p[2]), color: '#1f63c6', label: 'hladina [m n. m.]', axis: 'right', zero: false }] : []),
+        ],
+      })} />
+    </>
+  );
+}
+
+const VIEWS = [['hmax', 'max. hloubka'], ['arrival', 'první zaplavení'], ['h', 'okamžitá'], ['play', 'přehrávání']];
 export function BreakPanel() {
   const st = useApp((s) => s.breakState);
   const info = useApp((s) => s.breakInfo);
@@ -330,12 +351,10 @@ export function BreakPanel() {
     <>
       <p className="hint">2D model mělké vody (local-inertial) pod hrází; průlom podle Froehlicha (2008).</p>
       <div className="grid2">
-        <Field k="mode" label="Typ porušení" disabled={running}>
-          <option value="overtopping">sypaná – přelití</option><option value="piping">sypaná – vnitřní eroze</option><option value="instant">betonová – okamžité</option>
-        </Field>
-        <Field k="res2d" label="Rozlišení 2D modelu" disabled={running} help="Hrubší síť počítá rychleji">
-          <option value="10">10 m</option><option value="20">20 m</option><option value="40">40 m</option>
-        </Field>
+        <Field k="mode" label="Typ porušení" disabled={running}
+          options={[['overtopping', 'přelití', 'sypaná hráz – přelití koruny'], ['piping', 'eroze', 'sypaná hráz – vnitřní eroze'], ['instant', 'okamžité', 'betonová hráz – okamžité porušení']]} />
+        <Field k="res2d" label="Rozlišení 2D modelu" disabled={running} help="Hrubší síť počítá rychleji"
+          options={[['10', '10 m'], ['20', '20 m'], ['40', '40 m']]} />
         <Field k="km" label="Dosah oblasti od hráze [km]" type="number" min="2" max="60" disabled={running} />
         <Field k="hours" label="Délka simulace [h]" type="number" min="0.5" max="48" step="0.5" />
       </div>
@@ -363,9 +382,7 @@ export function BreakPanel() {
           {VIEWS.map(([k, t]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => engine.setView(k)}>{t}</button>)}
         </div>
       )}
-      {outflow && (
-        <Chart deps={[outflow]} draw={(el) => lineChart(el, { x: outflow.map((p) => p[0] / 3600), xLabel: 'čas [h]', series: [{ y: outflow.map((p) => p[1]), color: '#c4312b', label: 'výtok z nádrže [m³/s]' }] })} />
-      )}
+      {outflow && <Drawdown outflow={outflow} />}
       {has && <Impacts v={imp} label="Zasažené budovy a obce (RÚIAN)" onRun={engine.breakImpacts} />}
     </>
   );

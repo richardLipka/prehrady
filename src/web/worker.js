@@ -2,6 +2,7 @@
 import { DemProvider } from '../data/demProvider.js';
 import { computeReservoirAuto } from '../core/autoReservoir.js';
 import { setupDamBreak } from '../core/damBreak.js';
+import { levelForVolume } from '../core/reservoir.js';
 import { prepareExistingDam } from '../core/existingDam.js';
 import { vectorProvider, loadDamData } from '../data/staticVector.js';
 
@@ -33,7 +34,9 @@ function runSim() {
     let nextFrame = (Math.floor(s.t / S.frameEvery) + 1) * S.frameEvery;
     const frame = () => {
       const vRes = resVolume(s, g);
-      S.series.push([s.t, (S.lastV - vRes) / Math.max(1, s.t - S.lastT)]);
+      // [čas, výtok z nádrže, hladina v nádrži]: hladina z čáry objemů – objem ve 2D síti
+      // přepočtený na měřítko čáry (síť 2D modelu je hrubší než DMR nádrže)
+      S.series.push([s.t, (S.lastV - vRes) / Math.max(1, s.t - S.lastT), S.curve ? levelForVolume(S.curve, vRes * S.vScale) : null]);
       S.lastV = vRes; S.lastT = s.t;
       const h = s.h.slice();
       postMessage({ type: 'frame', run: S.run, t: s.t, h, wallMs: S.wall, outflow: S.series }, [h.buffer]);
@@ -122,8 +125,11 @@ onmessage = async (e) => {
         z: g.data.slice(), // terén včetně tělesa hráze – pro sondu (výška hladiny)
         breach: sb.breach, Vw: sb.Vw, hb: sb.hb, peakEstimates: sb.peakEstimates,
       }, my);
-      sim = { s, g, run: my, tEnd: m.opt.hours * 3600, frameEvery: m.opt.frameEvery ?? 300, series: [], lastV: resVolume(s, g), lastT: 0, wall: 0 };
-      post({ type: 'frame', t: 0, h: s.h.slice(), wallMs: 0, outflow: [] }, my); // výchozí stav pro přehrávání
+      const V0 = resVolume(s, g);
+      sim = { s, g, run: my, tEnd: m.opt.hours * 3600, frameEvery: m.opt.frameEvery ?? 300, series: [], lastV: V0, lastT: 0, wall: 0,
+        curve: lastReservoir.curve, vScale: V0 > 0 ? sb.Vw / V0 : 1 };
+      sim.series.push([0, 0, levelForVolume(sim.curve, sb.Vw)]);
+      post({ type: 'frame', t: 0, h: s.h.slice(), wallMs: 0, outflow: sim.series.slice() }, my); // výchozí stav pro přehrávání
       runSim();
     } else if (m.type === 'stop') {
       if (sim?.running) sim.stop = 'pause';

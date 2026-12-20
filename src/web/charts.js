@@ -40,7 +40,10 @@ export function lineChart(host, o) {
     const ss = o.series.filter((s) => (s.axis ?? 'left') === side);
     if (!ss.length) continue;
     const all = ss.flatMap((s) => s.y.filter((v) => v != null && isFinite(v)));
-    const ymin = Math.min(0, ...all), ymax = Math.max(...all) || 1;
+    // osa od nuly (průtoky, objemy); s `zero: false` (např. hladina v m n. m.) jen v rozsahu dat
+    const free = ss.every((s) => s.zero === false);
+    let ymin = free ? Math.min(...all) : Math.min(0, ...all), ymax = Math.max(...all) || 1;
+    if (free) { const pad = Math.max(0.1, (ymax - ymin) * 0.08); ymin -= pad; ymax += pad; }
     axes[side] = { ymin, ymax, sy: (v) => H - m.b - (v - ymin) / (ymax - ymin || 1) * (H - m.t - m.b), color: ss[0].color, label: ss.map((s) => s.label).join(', ') };
   }
   const grid = el('g', { class: 'grid' });

@@ -1,6 +1,7 @@
 // Předpřipraví vektory ZABAGED pro existující nádrže (statický web bez živých dotazů):
 //   public/data/nadrze/<id>.json = { id, hraz: {bbox, features}, vodniPlocha: {bbox, features} }
-// - hraz: linie „Přehradní hráz, jez“ v okolí ±1500 m (stejný dotaz jako aplikace),
+// - hraz: linie „Přehradní hráz, jez“ v okolí ±1500 m (stejný dotaz jako aplikace); když tam
+//   žádná hráz není, i hráz se jménem nádrže do 5 km (bod A05 bývá daleko od hráze),
 // - vodniPlocha: všechny vodní plochy v obálce samotné nádrže (polygon ZABAGED do 250 m od osy
 //   hráze, největší; u nádrží bez hráze v ZABAGED polygon podle jména/polohy) zvětšené
 //   o 1,5 km – pokryje i dotaz na zátopu do hladiny + 2 m.
@@ -11,7 +12,7 @@
 
 import { readFile, writeFile, mkdir, access } from 'node:fs/promises';
 import { queryLayer } from '../src/data/cuzkVector.js';
-import { pickDamLine } from '../src/core/existingDam.js';
+import { pickDamLine, pickNamedDam, NAMED_DAM_RADIUS } from '../src/core/existingDam.js';
 import { pickWaterBody } from '../src/core/damFromWater.js';
 import { bboxOfCoords } from '../src/data/staticVector.js';
 import { samplePolyline } from '../src/core/rasterize.js';
@@ -65,14 +66,21 @@ for (const n of list) {
   if (onlyNoDam) {
     try {
       const old = JSON.parse(await readFile(out, 'utf-8'));
-      if (pickDamLine({ features: old.hraz.features }, n.x, n.y)) { done++; continue; }
+      if (pickDamLine({ features: old.hraz.features }, n.x, n.y, n.nazev)) { done++; continue; }
     } catch { /* soubor chybí: zpracovat */ }
   } else if (!force) { try { await access(out); done++; continue; } catch { /* zpracovat */ } }
   try {
-    const hb = [n.x - 1500, n.y - 1500, n.x + 1500, n.y + 1500];
+    let hb = [n.x - 1500, n.y - 1500, n.x + 1500, n.y + 1500];
     const hraz = await queryLayer('hraz', hb);
-    const dam = pickDamLine(hraz, n.x, n.y);
-    let cov = [...hb];
+    let dam = pickDamLine(hraz, n.x, n.y, n.nazev);
+    if (!dam) {
+      // jako aplikace: hráz se jménem nádrže v širším okolí; uloží se jen ona (+ blízké linie)
+      const R = NAMED_DAM_RADIUS, wide = await queryLayer('hraz', [n.x - R, n.y - R, n.x + R, n.y + R]);
+      dam = pickNamedDam(wide, n.x, n.y, n.nazev);
+      hb = [n.x - R, n.y - R, n.x + R, n.y + R];
+      if (dam) hraz.features.push(...wide.features.filter((f) => f.geometry.coordinates.flat(Infinity).length && pickNamedDam({ features: [f] }, n.x, n.y, n.nazev)));
+    }
+    let cov = [n.x - 1500, n.y - 1500, n.x + 1500, n.y + 1500];
     if (dam) {
       const axis = dam.line, m = axis[Math.floor(axis.length / 2)];
       const near = [m[0] - 800, m[1] - 800, m[0] + 800, m[1] + 800];

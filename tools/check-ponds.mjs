@@ -16,15 +16,15 @@ const rows = [];
 for (const n of nadrze) {
   if (names.length && !names.some((q) => n.nazev.includes(q))) continue;
   const data = JSON.parse(await readFile(new URL(`nadrze/${n.id}.json`, root), 'utf-8'));
-  if (pickDamLine({ features: data.hraz.features }, n.x, n.y)) continue;
+  if (!names.length && pickDamLine({ features: data.hraz.features }, n.x, n.y, n.nazev)) continue;
   const v = vectorProvider(data);
   const t0 = Date.now();
   try {
     const { r } = await prepareExistingDam(dem, n, { vector: v });
     const e = r.existing;
-    const dV = pct(e.modelVolumeRef, e.ref.volume), dA = e.modelAreaZas ? pct(e.modelAreaZas / 1e4, n.pl_zas) : NaN;
+    const dV = pct(e.modelVolumeRef, e.ref.volume), dA = e.modelAreaZas && e.officialAreaZas ? pct(e.modelAreaZas, e.officialAreaZas) : NaN;
     rows.push({ n: n.nazev, ok: true, dV, dA, live: v.stats.live });
-    console.log(`${n.nazev}: V ${dV.toFixed(1)} %, A ${isNaN(dA) ? '–' : dA.toFixed(1) + ' %'}, živě ${v.stats.live}, ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+    console.log(`${n.nazev}: V ${dV.toFixed(1)} %, A ${isNaN(dA) ? '–' : dA.toFixed(1) + ' % (' + e.officialAreaSrc + ')'}, živě ${v.stats.live}, ${((Date.now() - t0) / 1000).toFixed(0)} s`);
   } catch (err) {
     rows.push({ n: n.nazev, ok: false, live: v.stats.live });
     console.log(`${n.nazev}: chyba – ${err.message}`);

@@ -105,7 +105,8 @@ export class DemProvider {
     this.maxTiles = maxTilesInMemory;
     this.tiles = new Map(); // key -> Promise<Float32Array>
     /** Úpravy terénu aplikované na každou vrácenou mřížku – např. syntetické dno
-     *  existující nádrže: {grid: Grid hloubek, zs: kóta hladiny v DMR} → z = min(z, zs − d). */
+     *  existující nádrže: {grid: Grid hloubek, zs: kóta hladiny v DMR} → z = min(z, zs − d);
+     *  s `raise: true` obsahuje mřížka kóty a terén se zvedne: z = max(z, kóta). */
     this.patches = [];
   }
 
@@ -186,7 +187,7 @@ export class DemProvider {
 }
 
 /** Vyhloubí dno podle záplaty (hloubky pod hladinou zs), vzorkuje středy buněk. */
-export function applyPatch(grid, { grid: pg, zs }) {
+export function applyPatch(grid, { grid: pg, zs, raise }) {
   const [px0, py0, px1, py1] = pg.bbox;
   const c0 = Math.max(0, Math.floor((px0 - grid.xmin) / grid.res)), c1 = Math.min(grid.width - 1, Math.ceil((px1 - grid.xmin) / grid.res));
   const r0 = Math.max(0, Math.floor((grid.ymax - py1) / grid.res)), r1 = Math.min(grid.height - 1, Math.ceil((grid.ymax - py0) / grid.res));
@@ -195,7 +196,11 @@ export function applyPatch(grid, { grid: pg, zs }) {
     const j = pg.indexOf(x, y);
     if (j < 0) continue;
     const d = pg.data[j];
-    if (d > 0) { const i = r * grid.width + c; grid.data[i] = Math.min(grid.data[i], zs - d); }
+    if (d > 0) {
+      const i = r * grid.width + c;
+      // raise: data = kóta, na kterou se terén zvedne (hráze pod rozlišením DMR)
+      grid.data[i] = raise ? Math.max(grid.data[i], d) : Math.min(grid.data[i], zs - d);
+    }
   }
 }
 

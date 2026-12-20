@@ -1,5 +1,5 @@
 // Osa hráze odvozená z vodní plochy a DMR – pro nádrže (hlavně rybníky), jejichž hráz
-// ZABAGED nevede ve vrstvě „Přehradní hráz, jez“ (53 ze 141 nádrží A05).
+// ZABAGED nevede ve vrstvě „Přehradní hráz, jez“ (51 ze 141 nádrží A05).
 //
 // Princip: hráz je ta část břehu, za kterou terén klesá pod hladinu – jinde vodu drží
 // přirozený svah. Obvod polygonu vodní plochy ZABAGED se navzorkuje po 5 m; v každém bodě
@@ -12,6 +12,12 @@ import { samplePolyline } from './rasterize.js';
 
 const norm = (s) => (s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .replace(/\b(vd|cez ve|rybnik|nadrz|jezero|vodni)\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+/** Shoda jména objektu ZABAGED (`jmeno`) s názvem nádrže A05 (bez diakritiky, „VD“, „rybník“…). */
+export function sameName(a, b) {
+  const x = norm(a), y = norm(b);
+  return !!(x && y && (x === y || x.includes(y) || y.includes(x)));
+}
 
 export function ringArea(ring) {
   let A = 0;
@@ -39,12 +45,12 @@ function distToRing(x, y, ring) {
 }
 
 /**
- * Polygon nádrže: shoda jména (ZABAGED `jmeno` vs. A05 `nazev`), jinak největší plocha
- * obsahující bod A05 nebo do 300 m od něj.
+ * Polygon nádrže: shoda jména (ZABAGED `jmeno` vs. A05 `nazev`) do 3 km od bodu A05 (bod
+ * A05 často leží u hráze nebo pod ní), jinak největší plocha obsahující bod A05 nebo do 300 m
+ * od něj; „ostatní vodní plocha“ (koryta řek) má nejnižší přednost.
  * @returns {number[][][] | null} prstence polygonu
  */
 export function pickWaterBody(fc, n) {
-  const want = norm(n.nazev);
   let best = null, bestS = -Infinity;
   for (const f of fc.features) {
     const g = f.geometry; if (!g) continue;
@@ -52,10 +58,10 @@ export function pickWaterBody(fc, n) {
       const A = Math.abs(ringArea(rings[0]));
       if (A < 2000) continue;
       const d = pointInRings(n.x, n.y, rings) ? 0 : distToRing(n.x, n.y, rings[0]);
-      if (d > 300) continue;
-      const j = norm(f.properties?.jmeno);
-      const named = j && want && (j === want || j.includes(want) || want.includes(j));
-      const score = (named ? 1e12 : 0) + A - d * 1000;
+      const named = sameName(f.properties?.jmeno, n.nazev);
+      if (d > (named ? 3000 : 300)) continue;
+      const river = /ostatn/i.test(f.properties?.typ_vp_p ?? '');
+      const score = (named ? 1e12 : 0) + (river ? 0 : 1e10) + A - d * 1000;
       if (score > bestS) { bestS = score; best = rings; }
     }
   }

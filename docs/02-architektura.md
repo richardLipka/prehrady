@@ -162,13 +162,34 @@ aktualizuje při změně hladiny i s každým snímkem simulace; kliknutím na b
 
 ## Osa hráze bez ZABAGED (rybníky)
 
-53 ze 141 nádrží A05 (hlavně rybníky) nemá linii ve vrstvě ZABAGED „Přehradní hráz, jez“
-a jiná vrstva hrází v ZABAGED není. `damFromWater.js` ji odvodí: vybere polygon vodní plochy
-(shoda jména, jinak největší u bodu A05), navzorkuje obvod po 5 m, změří hladinu (medián DMR
-10–20 m uvnitř) a nejnižší terén 25–90 m vně. Úseky břehu, kde je venku terén pod hladinou
-(≥ 20 m, pokles ≥ 0,8 m), jsou hráze; osa je jeden oblouk obvodu, který je pokryje všechny,
-posunutý na korunu (nejvyšší DMR 0–30 m vně). Výsledek nese upozornění, ať uživatel osu
-zkontroluje. Ověření: `node tools/check-ponds.mjs`.
+Hráz se nejdřív hledá ve vrstvě ZABAGED „Přehradní hráz, jez“ do 1,5 km od bodu A05; hráz
+pojmenovaná po nádrži má přednost před jezy a jinými hrázemi. Bod A05 ale u velkých nádrží
+leží i kilometry od hráze (Švihov, Nýrsko), proto se při neúspěchu hledá **hráz se jménem
+nádrže do 5 km**.
+
+51 ze 141 nádrží A05 (hlavně rybníky) linii hráze v ZABAGED nemá a jiná vrstva hrází tam není.
+`damFromWater.js` ji odvodí: vybere polygon vodní plochy (shoda jména do 3 km, jinak největší
+u bodu A05; koryta řek – „ostatní vodní plocha“ – mají nejnižší přednost), navzorkuje obvod
+po 5 m, změří hladinu (medián DMR 10–20 m uvnitř) a nejnižší terén 25–90 m vně. Úseky břehu,
+kde je venku terén pod hladinou (≥ 20 m, pokles ≥ 0,8 m), jsou hráze; osa je jeden oblouk
+obvodu, který je pokryje všechny, posunutý na korunu (nejvyšší DMR 0–30 m vně). Výsledek nese
+upozornění, ať uživatel osu zkontroluje. Polygon, hladina i semínko zátopy se převezmou z odvození
+(u dlouhých os leží okolí středu osy často v rákosí nad hladinou – Velký Tisý).
+
+**Obvodové hráze rybníků.** Okolí rybníků (mokřady, louky) leží často jen decimetry nad
+hladinou a vodu drží nízké hráze, které DMR 5 m nezachytí. Když se voda při referenční hladině
+rozlije na víc než 1,3× vodní plochy ZABAGED, nebo v DMR odteče pod referenční hladinou
+(či pod hladinou ze skenu) mimo odvozenou osu, doplní se po obvodu polygonu pás terénu na kótu hladiny + 0,3 m (záplata DMR
+`raise`, aplikovaná až po syntetickém dnu, aby ji vyhloubení navazujících vodních ploch
+neprorazilo). Novozámecký rybník: plocha při kótě zásobního prostoru 187 → 79 ha (A05 80 ha).
+
+**Nekonzistentní údaje A05.** U rybníků A05 často uvádí zásobní prostor včetně stálého
+nadržení (zásobní = celkový objem) nebo stálé nadržení ≥ celkový objem – pak se kalibruje na
+celkový objem. Když kóta A05 leží tak vysoko nad hladinou v DMR, že by už vrstva vody nad
+vodní plochou měla víc než uvedený objem (Svět, Káňov), objem se vztáhne k hladině v DMR.
+Když plocha A05 neodpovídá vodní ploše ZABAGED (poměr nad 1,6), kontroluje se plocha proti
+ZABAGED. Ověření: `node tools/check-ponds.mjs` – spočteno 51/51, medián |ΔA| 6,8 %, do 20 % 28 z 33
+nádrží s porovnatelnou plochou; objem do ±11 % u všech.
 
 ## Mezipaměť DMR na disku
 

@@ -145,7 +145,7 @@ export function ReservoirPanel() {
             ['Kóty stálé / zásobní / ovl. retence', `${fmt(e.official.kota_stal, 1)} / ${fmt(e.official.kota_zas, 1)} / ${fmt(e.official.kota_ovl, 1)}`],
             ['Syntetické dno u hráze', `${fmt(e.bed, 1)} m n. m. (hloubka ${fmt(e.fit.Dd, 1)} m, b = ${fmt(e.fit.b, 2)})`],
             [`Objem při ${fmt(e.ref.level, 1)} – model / DIBAVOD`, `${fmt(e.modelVolumeRef / 1e6, 3)} / ${fmt(e.ref.volume / 1e6, 3)} mil. m³${pct(e.modelVolumeRef, e.ref.volume)}`],
-            e.modelAreaZas && ['Plocha při kótě zás. prostoru', `${fmt(e.modelAreaZas / 1e4, 1)} / ${fmt(e.officialAreaZas / 1e4, 1)} ha${pct(e.modelAreaZas, e.officialAreaZas)}`],
+            e.modelAreaZas && [`Plocha při kótě zás. prostoru – model / ${e.officialAreaSrc ?? 'A05'}`, `${fmt(e.modelAreaZas / 1e4, 1)} / ${fmt(e.officialAreaZas / 1e4, 1)} ha${pct(e.modelAreaZas, e.officialAreaZas)}`],
           ]} />
           <span className="hint">Dno je odhad kalibrovaný na objem {e.ref.what}.</span>
         </div>

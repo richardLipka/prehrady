@@ -11,7 +11,8 @@ republice z otevřených dat:
    1991–2025 (u zrušených stanic posledních 35 let měření) → rozdělení doby naplnění s ohledem na minimální zůstatkový průtok a výpar.
 4. **Protržení hráze:** parametry průlomu (Froehlich 2008), regresní kulminace a 2D model
    šíření vlny (local inertial, LISFLOOD-FP) – animace hloubek, max. hloubky, čas prvního
-   zaplavení, výtok z nádrže a pokles hladiny, zasažené budovy a obce s časem zaplavení.
+   zaplavení, výtok z nádrže a pokles hladiny, průběžně sledované zasažené budovy a významné
+   objekty (škola, hasiči, zdravotnictví…) s časem zaplavení a hloubkou, obce.
 
 Podrobnosti: [docs/01-reserse.md](docs/01-reserse.md) (data, algoritmy, literatura, validace),
 [docs/02-architektura.md](docs/02-architektura.md) (struktura, datové struktury, paměť),

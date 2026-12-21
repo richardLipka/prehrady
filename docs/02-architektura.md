@@ -234,6 +234,14 @@ nádrže) i nový výpočet. Zastavení tak reaguje do ~0,3 s i při jemné mř�
    Na konci max. hloubky a časy prvního zaplavení (hloubka > 10 cm) → dopady stejně jako v bodě 4,
    navíc nejdřívější zaplavení každé budovy a obce. Buňky nádrže (počáteční voda a napojené buňky
    s terénem pod hladinou – hrubá síť nezachytí břeh přesně) se z dopadů i mapy zaplavení vyřazují.
+7. Zasažené objekty při protržení (`buildingTracker.js`): hlavní vlákno po každém snímku vede
+   pro buňky průběžnou max. hloubku a čas prvního zaplavení a značí dlaždice 1 × 1 km, kam voda
+   nově dotekla. Jednou za sekundu se pro tyto dlaždice stáhnou budovy RÚIAN, obce a budovy
+   ZABAGED se známým druhem (škola, hasiči, zdravotnictví, rozvodna…); každá dlaždice jen
+   jednou, nejvýš 3 současně. Stav budovy (čas zasažení, max. a okamžitá hloubka) se počítá
+   z polí po buňkách, takže později stažená budova nic nezmešká. Panel ukazuje průběžné počty,
+   seznam objektů (filtr významné / obytné / vše, export CSV, klik = mapa) a při přehrávání stav
+   v zobrazeném čase; po konci se souhrn dopadů spočte z týchž budov bez dalšího stahování.
 
 ## Další kroky (návrh)
 

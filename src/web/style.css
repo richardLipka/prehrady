@@ -239,3 +239,13 @@ dialog.about .tabs { max-width: 420px; }
 /* legenda grafů (charts.js) */
 div.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--muted); margin: 2px 0 6px; }
 div.legend i { display: inline-block; width: 12px; height: 3px; margin-right: 5px; vertical-align: middle; border-radius: 2px; }
+/* zasažené objekty při protržení */
+.objects { margin-top: 8px; }
+.objects .row { align-items: center; margin: 4px 0; }
+.obj-table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 4px 0; }
+.obj-table th { text-align: left; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); padding: 3px 4px; }
+.obj-table td { padding: 3px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.obj-table td:first-child, .obj-table td:last-child { white-space: nowrap; }
+.obj-table tbody tr { cursor: pointer; }
+.obj-table tbody tr:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.obj-table tr.wet td:first-child { box-shadow: inset 3px 0 #d7301f; }

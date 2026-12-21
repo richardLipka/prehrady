@@ -16,6 +16,19 @@ export function Chart({ draw, deps, className = 'chart-host' }) {
   return <div ref={ref} className={className} />;
 }
 
+/** Řada přepínačů s místním stavem (bez parametru ve store). */
+export function Choice({ value, onChange, options, label }) {
+  return (
+    <div className="opts" role="radiogroup" aria-label={label}>
+      {options.map(([val, text]) => (
+        <label key={val} className={value === val ? 'on' : ''}>
+          <input type="radio" checked={value === val} onChange={() => onChange(val)} />{text}
+        </label>
+      ))}
+    </div>
+  );
+}
+
 /**
  * Vstup navázaný na parametr ve store. S `options` ([[hodnota, popisek, nápověda?], …]) se volba
  * zobrazí jako řada přepínačů – všechny možnosti jsou vidět a vybírají se jedním kliknutím

@@ -4,7 +4,7 @@ import { useApp, store } from '../store.js';
 import { engine, fmt, fmtDur, tribColor } from '../engine.js';
 import { atLevel } from '../../core/reservoir.js';
 import { lineChart, histogram, profileChart } from '../charts.js';
-import { Chart, Field, Stats, Warn, Spinner, Impacts } from './common.jsx';
+import { Chart, Field, Choice, Stats, Warn, Spinner, Impacts } from './common.jsx';
 
 const plural = (n, one, few, many) => (n === 1 ? one : n > 1 && n < 5 ? few : many);
 const Kbd = ({ children }) => <kbd>{children}</kbd>;
@@ -314,6 +314,54 @@ function TribNode({ e, depth, c }) {
 }
 
 // ================================================================ 5 · protržení
+const OBJ_FILTERS = [['vyz', 'významné'], ['obyt', 'obytné'], ['all', 'vše']];
+/** Zasažené objekty: průběžný souhrn a seznam s časem prvního zaplavení a hloubkou. */
+function BreakObjects() {
+  const bo = useApp((s) => s.breakObjects);
+  const st = useApp((s) => s.breakState);
+  const play = useApp((s) => s.params.view === 'play');
+  const [flt, setFlt] = useState('vyz');
+  const [limit, setLimit] = useState(50);
+  if (!bo) return null;
+  const { summary: m, list, tiles } = bo;
+  const rows = list.filter((o) => flt === 'all' || (flt === 'vyz' ? o.vyznamna : o.obytna));
+  const live = st === 'running' || play;
+  return (
+    <div className="objects">
+      <h3>Zasažené objekty {live && <span className="muted">– v čase {fmtDur(m.t)}</span>}</h3>
+      <Stats rows={[
+        ['Zasažené budovy (RÚIAN)', fmt(m.hit)],
+        ...(live ? [['Právě pod vodou', fmt(m.wet)]] : []),
+        ['Z toho významné objekty', fmt(m.vyznamne)],
+      ]} />
+      {tiles?.pending > 0 && <p className="hint"><Spinner /> Dotahuji budovy pro nově zaplavené území ({tiles.pending} {plural(tiles.pending, 'dlaždice', 'dlaždice', 'dlaždic')} 1 × 1 km)…</p>}
+      {tiles?.failed > 0 && <Warn>Budovy pro {tiles.failed} {plural(tiles.failed, 'dlaždici', 'dlaždice', 'dlaždic')} se nepodařilo stáhnout – počty mohou být nižší.</Warn>}
+      <div className="row">
+        <Choice value={flt} onChange={(v) => { setFlt(v); setLimit(50); }} options={OBJ_FILTERS.map(([k, t]) => [k, `${t} (${k === 'all' ? list.length : list.filter((o) => (k === 'vyz' ? o.vyznamna : o.obytna)).length})`])} />
+        <span className="grow" />
+        <button className="ghost" onClick={engine.exportObjects} disabled={!list.length} title="Seznam zasažených objektů do CSV">CSV</button>
+      </div>
+      {rows.length ? (
+        <table className="obj-table">
+          <thead><tr><th>čas</th><th>objekt</th><th>obec</th><th title="maximální hloubka u objektu">max.</th></tr></thead>
+          <tbody>
+            {rows.slice(0, limit).map((o) => (
+              <tr key={o.id} onClick={() => engine.focusObject(o)} className={o.now > 0.05 && live ? 'wet' : ''} title="Zobrazit v mapě">
+                <td>{fmtDur(o.t)}</td>
+                <td>{o.typ}{o.name ? <> – <b>{o.name}</b></> : ''}{o.cp ? <span className="muted"> č. p. {o.cp}</span> : ''}</td>
+                <td>{o.obec ?? '–'}</td>
+                <td>{fmt(o.maxD, 1)} m</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : <p className="hint">{flt === 'vyz' ? 'Žádný významný objekt (škola, zdravotnictví, hasiči, úřad, kostel, infrastruktura…) zatím zasažen není.' : 'Zatím nic.'}</p>}
+      {rows.length > limit && <button className="ghost" onClick={() => setLimit(limit + 100)}>Zobrazit další ({rows.length - limit})</button>}
+      <p className="hint">Budovy v mapě: červeně pod vodou, oranžově již zasažené; fialový obrys = významný objekt. Druh objektu podle ZABAGED, využití a č. p. podle RÚIAN.</p>
+    </div>
+  );
+}
+
 /** Výtok z nádrže a pokles hladiny v čase (řada [t, Q, hladina] z 2D modelu). */
 function Drawdown({ outflow }) {
   const lv = outflow.map((p) => p[2]).filter((v) => v != null && isFinite(v));
@@ -383,7 +431,8 @@ export function BreakPanel() {
         </div>
       )}
       {outflow && <Drawdown outflow={outflow} />}
-      {has && <Impacts v={imp} label="Zasažené budovy a obce (RÚIAN)" onRun={engine.breakImpacts} />}
+      <BreakObjects />
+      {has && imp && <Impacts v={imp} label="Zasažené budovy a obce (RÚIAN)" onRun={engine.breakImpacts} />}
     </>
   );
 }

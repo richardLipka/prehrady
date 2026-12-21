@@ -7,6 +7,7 @@ import { Grid } from '../core/grid.js';
 import { atLevel } from '../core/reservoir.js';
 import { queryLayer } from '../data/cuzkVector.js';
 import { floodedBuildings, estimatePeople, areaByMunicipality, summarizeBuildings, ZPUSOB_VYUZITI } from '../core/impacts.js';
+import { createTracker, addFeatures, refreshTracker, depthsAt, trackerSummary, affectedList } from '../core/buildingTracker.js';
 import { loadStations, watershedAt, siteArea, loadDaily, dailyAvailable } from '../data/hydro.js';
 import { cacheStats, clearTileCache } from '../data/tileCache.js';
 import { pickAnalogStations, transferCharacteristics, mzp, fillDaysFromMean, fillingStatistics, distKm } from '../core/inflow.js';
@@ -260,7 +261,7 @@ function resetAll() {
   if (store.get().v3.open) close3D();
   if (V3.view) { V3.view.dispose(); V3.view = null; }
   set((s) => ({
-    computing: false, existingPending: false, res: null, level: null, sharpInfo: null, warnings: [], impacts: null, breakImpacts: null,
+    computing: false, existingPending: false, res: null, level: null, sharpInfo: null, warnings: [], impacts: null, breakImpacts: null, breakObjects: null,
     ws: null, wsError: null, analogs: [], fill: null, fillBusy: false, trib: null, tribSel: null,
     breakState: 'idle', breakInfo: null, breakT: null, outflow: null, legend: null, nProbes: 0,
     player: { visible: false, t0: 0, t1: 0, t: 0, playing: false },
@@ -720,7 +721,7 @@ function setupPlayer() {
 function stopPlayback() { V3.playing = false; setPlayer({ playing: false }); }
 function setView(v) {
   set((s) => ({ params: { ...s.params, view: v } }));
-  if (v === 'play') { if (V3.playT == null) setupPlayer(); draw2DPlay(); } else showBreakRaster(v);
+  if (v === 'play') { if (V3.playT == null) setupPlayer(); draw2DPlay(); lastPlayK = -1; trackPlayback(); } else { showBreakRaster(v); if (S.dambreak?.tracker) publishObjects(); }
   refreshProbes();
 }
 function togglePlayback() {
@@ -755,6 +756,7 @@ function seek(t) {
 }
 function drawPlay() {
   draw2DPlay();
+  trackPlayback();
   if (V3.view && store.get().v3.open) {
     update3DWater();
     if (V3.hover) probe3D(V3.hover.cx, V3.hover.cy);
@@ -878,8 +880,10 @@ function impacts() { const { depth, bbox } = depthArray(); impactsFor(S.res.grid
  */
 function reservoirCells(D) {
   if (D.inRes) return D.inRes;
-  const g = D.grid, W = g.width, H = g.height, lvl = store.get().outflow?.[0]?.[2];
-  const m = Uint8Array.from(D.initialWet, (v) => (v ? 1 : 0));
+  const g = D.grid, W = g.width, H = g.height, lvl = S.level;
+  const h0 = D.initialWet ?? (D.rec?.t.length ? denseFrame(D, 0) : null);
+  if (!h0) return new Uint8Array(W * H);
+  const m = Uint8Array.from(h0, (v) => (v > 0 ? 1 : 0));
   if (lvl != null && D.z) {
     const q = [];
     for (let i = 0; i < m.length; i++) if (m[i]) q.push(i);
@@ -892,10 +896,146 @@ function reservoirCells(D) {
   }
   return (D.inRes = m);
 }
+
+// ---- sledování zasažených objektů během protržení
+// Budovy se nestahují pro celou oblast modelu najednou: po snímcích se značí dlaždice
+// (TILE × TILE m), kam voda nově dotekla, a zhruba jednou za sekundu se stáhnou budovy jen
+// pro tyto dlaždice. Každá dlaždice se stahuje jen jednou; stav budov se počítá z polí
+// po buňkách (max. hloubka, čas prvního zaplavení), takže pozdější stažení nic neztratí.
+const TILE = 1000, OBJ_TICK = 1000, OBJ_PARALLEL = 3;
+function initBreakObjects(D) {
+  const g = D.grid, N = g.width * g.height;
+  D.hmaxRun = new Float32Array(N);
+  D.firstRun = new Float32Array(N).fill(NaN);
+  D.tracker = createTracker(g, null);
+  D.tiles = { done: new Set(), pending: [], queued: new Set(), busy: 0, failed: 0 };
+  set({ breakObjects: { summary: { hit: 0, wet: 0, vyznamne: 0, t: 0 }, list: [], tiles: { done: 0, pending: 0 } } });
+  clearInterval(D.tileTimer);
+  D.tileTimer = setInterval(() => fetchTiles(D), OBJ_TICK);
+}
+/** Snímek hloubek: průběžné maximum, čas prvního zaplavení a nově zaplavené dlaždice. */
+function absorbFrame(D, t, h) {
+  if (!D.hmaxRun) return;
+  if (!D.tracker.exclude) D.tracker.exclude = reservoirCells(D); // první snímek = výchozí nádrž
+  const g = D.grid, W = g.width, ex = D.tracker.exclude, hm = D.hmaxRun, fr = D.firstRun, T = D.tiles;
+  for (let i = 0; i < h.length; i++) {
+    const v = h[i];
+    if (v <= 0.05 || ex[i]) continue;
+    if (v > hm[i]) hm[i] = v;
+    if (fr[i] !== fr[i]) { fr[i] = t; queueTile(D, i); }
+  }
+}
+function queueTile(D, i) {
+  const g = D.grid, T = D.tiles, c = i % g.width, r = (i - c) / g.width;
+  const tx = Math.floor((g.xmin + (c + 0.5) * g.res) / TILE), ty = Math.floor((g.ymax - (r + 0.5) * g.res) / TILE);
+  const k = `${tx},${ty}`;
+  if (!T.done.has(k) && !T.queued.has(k)) { T.queued.add(k); T.pending.push([tx, ty, k]); }
+}
+/** Stáhne budovy pro čekající dlaždice (nejvýš OBJ_PARALLEL najednou, každou jen jednou). */
+function fetchTiles(D) {
+  if (S.dambreak !== D) { clearInterval(D.tileTimer); return; }
+  const T = D.tiles;
+  while (T.busy < OBJ_PARALLEL && T.pending.length) {
+    const [tx, ty, k] = T.pending.shift();
+    T.busy++;
+    const bb = [tx * TILE, ty * TILE, (tx + 1) * TILE, (ty + 1) * TILE];
+    Promise.all([
+      queryLayer('stavebniObjekt', bb, { maxFeatures: 20000 }),
+      queryLayer('obec', bb),
+      queryLayer('budova', bb, { maxFeatures: 5000, where: "druhbud <> 'budova blíže neurčená'" }).catch(() => ({ features: [] })),
+    ]).then(([bud, obce, zab]) => {
+      if (S.dambreak !== D) return;
+      T.done.add(k);
+      addFeatures(D.tracker, { bud, obce, zab });
+    }).catch(() => { T.failed++; T.done.add(k); }) // neopakovat; chyba se ukáže v souhrnu
+      .finally(() => {
+        T.busy--;
+        if (S.dambreak !== D) return;
+        publishObjects();
+        // po konci simulace a stažení všech dlaždic souhrn dopadů
+        if (!T.busy && !T.pending.length && D.hmax) breakImpacts();
+      });
+  }
+}
+const OBJ_STYLE = {
+  wet: { color: '#7a1010', weight: 1, fillColor: '#d7301f', fillOpacity: 0.85 },
+  was: { color: '#7a4a10', weight: 1, fillColor: '#fd8d3c', fillOpacity: 0.6 },
+  dry: { opacity: 0, fillOpacity: 0 },
+};
+/** Překreslí objekty v mapě a pošle souhrn a seznam do panelu; `tShown` = čas přehrávání. */
+function publishObjects(tShown = null) {
+  const D = S.dambreak, T = D?.tracker;
+  if (!T || !D.hmaxRun) return;
+  let now;
+  if (tShown == null) { refreshTracker(T, D.hmaxRun, D.firstRun, D.h, D.t ?? 0); now = T.now; }
+  else { refreshTracker(T, D.hmaxRun, D.firstRun, null, T.tNow); const { A, B, f } = waveAt(D, tShown); now = depthsAt(T, B && f > 0.5 ? B : A); }
+  const t = tShown ?? T.tNow;
+  if (!S.buildings) S.buildings = L.layerGroup().addTo(map);
+  T.layers ??= new Map();
+  T.items.forEach((it, j) => {
+    const hit = T.maxD[j] > 0.05 && T.first[j] <= t + 1e-6;
+    let lyr = T.layers.get(j);
+    if (!hit) { if (lyr) lyr.setStyle(OBJ_STYLE.dry); return; }
+    if (!lyr) {
+      lyr = L.polygon(it.polys.map((rings) => rings.map((ring) => ring.map((p) => toWgs(...p).reverse()))), OBJ_STYLE.was)
+        .bindTooltip(() => objTooltip(T, j)).addTo(S.buildings);
+      T.layers.set(j, lyr);
+    }
+    const st = { ...(now[j] > 0.05 ? OBJ_STYLE.wet : OBJ_STYLE.was), opacity: 1 };
+    if (it.vyznamna) Object.assign(st, { weight: 2.5, color: '#5b2a86' });
+    lyr.setStyle(st);
+  });
+  const tl = D.tiles;
+  set({ breakObjects: {
+    summary: { ...trackerSummary(T, now, tShown), t },
+    list: affectedList(T, now, tShown),
+    tiles: { done: tl.done.size, pending: tl.pending.length + tl.busy, failed: tl.failed },
+  } });
+}
+function objTooltip(T, j) {
+  const it = T.items[j];
+  const t = T.first[j];
+  return `<b>${esc(it.kind ?? it.useName)}</b>${it.name ? ` – ${esc(it.name)}` : ''}${it.cp ? ` · č. p. ${esc(it.cp)}` : ''}${it.obec ? `<br>${esc(it.obec)}` : ''}`
+    + `<br>zaplavena za ${fmtDur(t)} · max. hloubka ${fmt(T.maxD[j], 2)} m${it.byty ? ` · bytů ${it.byty}` : ''}`;
+}
+let lastPlayK = -1;
+function trackPlayback() {
+  const D = S.dambreak;
+  if (!D?.tracker || !D.rec || V3.playT == null) return;
+  const k = Math.round(V3.playT); // nejvýš jednou za simulovanou sekundu
+  if (k === lastPlayK) return;
+  lastPlayK = k;
+  publishObjects(V3.playT);
+}
+function focusObject(o) {
+  map.flyTo(toWgs(o.x, o.y).reverse(), Math.max(map.getZoom(), 17), { duration: 0.6 });
+  const lyr = S.dambreak?.tracker?.layers.get(o.j);
+  if (lyr) setTimeout(() => lyr.openTooltip(), 700);
+}
+function exportObjects() {
+  const L2 = store.get().breakObjects?.list ?? [];
+  const q = (v) => (v == null ? '' : `"${String(v).replace(/"/g, '""')}"`);
+  download('zasazene_objekty.csv', '\ufeffcas_prvniho_zaplaveni_min;typ;nazev;cislo_domovni;obec;max_hloubka_m;byty;vyznamny;zdroj;x_jtsk;y_jtsk\n'
+    + L2.map((o) => [o.t == null ? '' : (o.t / 60).toFixed(1), q(o.typ), q(o.name), q(o.cp), q(o.obec), o.maxD.toFixed(2), o.byty ?? '', o.vyznamna ? 1 : 0, o.src, o.x.toFixed(1), o.y.toFixed(1)].join(';')).join('\n'), 'text/csv');
+}
+
 function breakImpacts() {
-  const D = S.dambreak, g = D.grid, inRes = reservoirCells(D);
+  const D = S.dambreak, g = D.grid, inRes = reservoirCells(D), T = D.tracker;
   const depth = Float32Array.from(D.hmax, (v, i) => (v > 0.05 && !inRes[i] ? v : NaN));
-  impactsFor(g, depth, g.bbox, 'breakImpacts', D.arrival);
+  if (!T) { impactsFor(g, depth, g.bbox, 'breakImpacts', D.arrival); return; }
+  refreshTracker(T, D.hmaxRun, D.firstRun, D.h, D.t ?? 0);
+  // souhrn ze sledovaných budov (bez nového stahování)
+  const fl = [];
+  T.items.forEach((it, j) => { if (it.src === 'RÚIAN' && T.maxD[j] > 0.05) fl.push({ feature: it.feature, maxDepth: T.maxD[j], arrival: T.first[j] === T.first[j] ? T.first[j] : null }); });
+  const ppl = estimatePeople(fl), sum = summarizeBuildings(fl);
+  const areas = areaByMunicipality(T.obce, g, depth, D.arrival);
+  const ts = fl.map((b) => b.arrival).filter((t) => t != null).sort((a, b) => a - b);
+  const uses = Object.entries(sum.byUse).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, n]) => [ZPUSOB_VYUZITI[k] ?? k, n]);
+  set({ breakImpacts: { data: {
+    buildings: fl.length, dwellings: ppl.dwellings, people: ppl.people, byDepth: sum.byDepth.slice(1), uses,
+    first: { t: ts[0] ?? null, within: [15, 30, 60].map((m) => [m, ts.filter((t) => t <= m * 60).length]) },
+    areas: areas.map((o) => [o.nazev, o.area, o.arrival]),
+  } } });
 }
 
 // ================================================================ plnění
@@ -1097,7 +1237,8 @@ function startBreak() {
   clearTimeout(sharpTimer); sharpSeq++;
   if (S.shoreLayer) { map.removeLayer(S.shoreLayer); S.shoreLayer = null; }
   setBreakState('running');
-  set({ breakInfo: null, breakT: null, outflow: null, breakImpacts: null });
+  set({ breakInfo: null, breakT: null, outflow: null, breakImpacts: null, breakObjects: null });
+  if (S.buildings) { map.removeLayer(S.buildings); S.buildings = null; }
   const p = P();
   worker.postMessage({
     type: 'dambreak', run: S.runId,
@@ -1116,10 +1257,25 @@ function setBreakState(st) {
   set({ breakState: st });
   setupPlayer();
 }
+/** Konec / pozastavení: zpřesnění z polí celého běhu (worker sleduje každý krok, ne jen snímky). */
+function finishObjects(D) {
+  if (!D?.hmaxRun) return;
+  const ex = D.tracker.exclude ?? reservoirCells(D);
+  for (let i = 0; i < D.hmax.length; i++) {
+    if (ex[i]) continue;
+    if (D.hmax[i] > D.hmaxRun[i]) D.hmaxRun[i] = D.hmax[i];
+    const a = D.arrival?.[i];
+    if (a === a && a != null && !(D.firstRun[i] <= a)) D.firstRun[i] = a;
+    if (D.hmaxRun[i] > 0.05) queueTile(D, i);
+  }
+  publishObjects();
+  if (!D.tiles.busy && !D.tiles.pending.length) breakImpacts();
+}
 function onBreakReset() {
   S.dambreak = null;
   setBreakState('idle');
-  set({ breakInfo: null, breakT: null, outflow: null, breakImpacts: null });
+  set({ breakInfo: null, breakT: null, outflow: null, breakImpacts: null, breakObjects: null });
+  if (S.buildings) { map.removeLayer(S.buildings); S.buildings = null; }
   stopPlayback(); V3.playT = null; setupPlayer();
   if (S.res) drawReservoir();
   refreshProbes();
@@ -1127,6 +1283,7 @@ function onBreakReset() {
 }
 function onBreakPaused(m) {
   Object.assign(S.dambreak, m);
+  finishObjects(S.dambreak);
   setTimeout(setupPlayer, 0);
   refreshProbes();
   setBreakState(m.t < +P().hours * 3600 - 1 ? 'paused' : 'done');
@@ -1136,6 +1293,7 @@ function onBreakPaused(m) {
 function onBreakInit(m) {
   S.dambreak.grid = new Grid({ ...m.grid, data: new Float32Array(m.grid.width * m.grid.height) });
   S.dambreak.z = m.z;
+  initBreakObjects(S.dambreak);
   set({ breakInfo: { Vw: m.Vw, hb: m.hb, breach: m.breach, peaks: m.peakEstimates } });
   status('Simulace protržení běží – průběh v kroku 5, lze ji pozastavit.', 'busy');
 }
@@ -1165,6 +1323,8 @@ async function onFrame(m) {
   recordFrame(D, m.t, m.h);
   refreshProbes();
   if (m.outflow.length > 1) set({ outflow: m.outflow.slice() });
+  absorbFrame(D, m.t, m.h);
+  if (D.tracker) publishObjects();
   if (!drawingFrame) { drawingFrame = true; await showBreakRaster('h'); drawingFrame = false; }
 }
 function onBreakDone(m) {
@@ -1173,6 +1333,7 @@ function onBreakDone(m) {
   if (S.shoreLayer) { map.removeLayer(S.shoreLayer); S.shoreLayer = null; }
   refreshProbes();
   setBreakState('done');
+  finishObjects(S.dambreak);
   set((s) => ({ params: { ...s.params, view: 'hmax' } }));
   showBreakRaster('hmax');
   status(`Simulace protržení dokončena; z oblasti odteklo ${fmt(m.outflowVolume / 1e6, 2)} mil. m³.`, 'ok');
@@ -1202,7 +1363,7 @@ export const engine = {
   // plnění a přítoky
   stationChanged: updateMzpFromStation, areaChanged: updateMzpFromStation, mzpChanged: updateFillEstimate, simulateFill, selectTok,
   // protržení
-  startBreak, pauseResume, resetBreak, setView, breakImpacts,
+  startBreak, pauseResume, resetBreak, setView, breakImpacts, focusObject, exportObjects,
   // sonda, 3D, přehrávač
   setProbeMode, clearProbes, attach3D, open3D, close3D, set3DTexture, set3DOverlays, update3DWater, setExaggeration,
   togglePlayback, seek,

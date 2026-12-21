@@ -16,6 +16,8 @@ import { atLevel } from './reservoir.js';
  * @param {number} [o.downstreamKm=12] dosah oblasti od hráze [km]
  * @param {'overtopping'|'piping'|'instant'} [o.mode='overtopping'] instant = betonová hráz
  * @param {number} [o.manning=0.045]
+ * @param {number} [o.widthFactor] násobek šířky průlomu (scénáře nejistoty)
+ * @param {number} [o.timeFactor] násobek doby vzniku průlomu
  * @param {number} [o.maxCells=6e6]
  */
 export async function setupDamBreak(dem, reservoir, o) {
@@ -77,6 +79,11 @@ export async function setupDamBreak(dem, reservoir, o) {
   } else {
     breach = froehlich2008({ volume: Vw, height: hb, mode });
   }
+  // scénáře nejistoty: násobky šířky průlomu a doby jeho vzniku (Wahl 2004)
+  if (o.widthFactor && isFinite(breach.bottomWidth)) {
+    breach = { ...breach, bottomWidth: breach.bottomWidth * o.widthFactor, avgWidth: breach.avgWidth * o.widthFactor };
+  }
+  if (o.timeFactor) breach = { ...breach, failureTime: breach.failureTime * o.timeFactor };
   const zEnd = cells.map((c, k) => {
     const [x, y] = grid.center(c);
     const s = Math.hypot(x - fx, y - fy);

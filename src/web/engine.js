@@ -7,6 +7,9 @@ import { Grid } from '../core/grid.js';
 import { atLevel } from '../core/reservoir.js';
 import { queryLayer } from '../data/cuzkVector.js';
 import { floodedBuildings, estimatePeople, areaByMunicipality, summarizeBuildings, ZPUSOB_VYUZITI } from '../core/impacts.js';
+import { hazardClass, floodIntensityEnvelope, HAZARD_CLASSES, seriesAt, describeSeries } from '../core/hazard.js';
+import { ArrowLayer, speedColor } from './arrows.js';
+import { createLineTracker, addLines, lineStates, cutSegments, CUT_DEPTH } from '../core/lineTracker.js';
 import { createTracker, addFeatures, refreshTracker, depthsAt, trackerSummary, affectedList } from '../core/buildingTracker.js';
 import { loadStations, watershedAt, siteArea, loadDaily, dailyAvailable } from '../data/hydro.js';
 import { cacheStats, clearTileCache } from '../data/tileCache.js';
@@ -17,7 +20,7 @@ import { profilePoints, analyzeDamProfile } from '../core/damProfile.js';
 import { findDamSegment, tributarySummary, flowAcross } from '../core/riverNet.js';
 import { loadNet, geomsInBBox, geomsOf } from '../data/riverData.js';
 import { refineFlood, shorelines } from '../core/shoreline.js';
-import { store, P, setStatus } from './store.js';
+import { store, P, setStatus, setParam, DEFAULT_PARAMS } from './store.js';
 
 export const fmt = (v, d = 0) => (v == null || !isFinite(v) ? '–' : v.toLocaleString('cs-CZ', { minimumFractionDigits: d, maximumFractionDigits: d }));
 /** Doba v sekundách čitelně: 40 s, 12 min, 2 h 05 min. */
@@ -236,6 +239,8 @@ function initWorker() {
     else if (m.type === 'dambreak-paused') onBreakPaused(m);
     else if (m.type === 'dambreak-reset') onBreakReset();
     else if (m.type === 'progress') set({ breakT: { t: m.t, tEnd: m.tEnd, wall: m.wallMs } });
+    else if (m.type === 'ensemble-progress') set((s) => ({ ensemble: { ...s.ensemble, k: m.k, n: m.n, t: m.t, tEnd: m.tEnd } }));
+    else if (m.type === 'ensemble-result') onEnsembleResult(m);
   };
 }
 
@@ -248,7 +253,7 @@ function resetAll() {
   worker.postMessage({ type: 'clear', run: S.runId });
   clearTimeout(sharpTimer); sharpSeq++; clearTimeout(V3.timer); renderPending = false;
   if (S.tribLayer) layerCtl.removeLayer(S.tribLayer);
-  for (const k of ['overlay', 'buildings', 'spillMarker', 'tribLayer', 'shoreLayer']) if (S[k]) {
+  for (const k of ['overlay', 'buildings', 'spillMarker', 'tribLayer', 'shoreLayer', 'arrows', 'roads']) if (S[k]) {
     if (typeof S[k]._url === 'string') URL.revokeObjectURL(S[k]._url);
     map.removeLayer(S[k]); S[k] = null;
   }
@@ -363,6 +368,7 @@ function onReservoir(m) {
   });
   updateLevel();
   setupFilling();
+  updateUrl();
   if (m.existing) setTimeout(() => { if (S.overlay) map.fitBounds(S.overlay.getBounds(), { maxZoom: 15 }); }, 800);
 }
 
@@ -371,6 +377,7 @@ function setLevel(h) {
   S.level = Math.max(S.res.curve.h[0], Math.min(S.res.maxLevel, h));
   set({ level: S.level });
   updateLevel();
+  clearTimeout(S.urlTimer); S.urlTimer = setTimeout(updateUrl, 600);
 }
 let renderPending = false;
 function updateLevel() {
@@ -456,7 +463,7 @@ function setProbeMode(on) {
   set({ probeMode: on });
   if (!S.drawing) map.getContainer().style.cursor = on ? 'help' : '';
 }
-function clearProbes() { for (const p of S.probes) map.removeLayer(p.mk); S.probes = []; set({ nProbes: 0 }); V3.view?.render(); }
+function clearProbes() { for (const p of S.probes) map.removeLayer(p.mk); S.probes = []; set({ nProbes: 0 }); V3.view?.render(); updateProbeSeries(); }
 
 /** Hodnoty v bodě: zátopa (při aktuální hladině) a výsledky 2D modelu protržení. */
 function probeAt(ll) {
@@ -495,6 +502,11 @@ function probeAt(ll) {
       if (hm != null) parts.push(`max ${fmt(hm, 2)} m`);
       if (ar != null) parts.push(ar === ar ? `první zaplavení za ${fmtDur(ar)}` : 'nezaplaveno');
       lines.push(`Vlna (t = ${fmt(tNow / 60)} min): ${parts.join(', ')}${zt != null ? `; terén ${fmt(zt, 2)} m n. m.` : ''}`);
+      if (D.vmax && hm > 0.05 && !D.initialWet[j]) {
+        const vm = D.vmax[j], hz = hazardClass(hm, vm, D.hvmax[j]), tp = D.tPeak?.[j];
+        lines.push(`Ohrožení <b>${hz ? HAZARD_CLASSES[hz - 1].k : '–'}</b>${hz ? ` (${HAZARD_CLASSES[hz - 1].text})` : ''} · max. rychlost ${fmt(vm, 1)} m/s · h·v ${fmt(D.hvmax[j], 1)} m²/s · intenzita IP ${fmt(floodIntensityEnvelope(hm, D.hvmax[j]), 2)}`
+          + `<br>Kulminace za ${fmtDur(tp)}${zt != null ? ` (hladina ${fmt(zt + hm, 2)} m n. m.)` : ''} · zaplaveno ${fmtDur(D.wetTime?.[j])}`);
+      }
       short.push(play ? `vlna ${fmt(hn, 1)} m (max ${fmt(hm ?? hn, 1)})` : `vlna ${fmt(hm ?? hn, 1)} m${ar === ar && ar != null ? `, ${fmt(ar / 60)} min` : ''}`);
     }
   }
@@ -504,16 +516,47 @@ function addProbe(ll) {
   const mk = L.circleMarker(ll, { radius: 4, color: '#111', weight: 1.5, fillColor: '#ffd400', fillOpacity: 1, bubblingMouseEvents: false })
     .bindTooltip('', { permanent: true, direction: 'top', offset: [0, -4], className: 'probe-tip' }).addTo(map);
   const p = { ll, mk, xy: toJtsk(ll.lng, ll.lat), text: '' };
-  mk.on('click', () => { map.removeLayer(mk); S.probes = S.probes.filter((q) => q !== p); set({ nProbes: S.probes.length }); V3.view?.render(); });
+  mk.on('click', () => { map.removeLayer(mk); S.probes = S.probes.filter((q) => q !== p); set({ nProbes: S.probes.length }); V3.view?.render(); updateProbeSeries(null); });
   S.probes.push(p);
+  S.seriesSel = null; // průběh v čase pro nově připnutý bod
   set({ nProbes: S.probes.length });
   refreshProbes();
+  updateUrl();
 }
 function refreshProbeTips() {
   for (const p of S.probes) { p.text = probeAt(p.ll).short; p.mk.setTooltipContent(p.text); }
   if (V3.view && store.get().v3.open) V3.view.render();
 }
-function refreshProbes() { refreshProbeTips(); schedule3D(); }
+function refreshProbes() { refreshProbeTips(); schedule3D(); updateProbeSeries(); }
+
+/** Průběh hloubky a rychlosti v čase ve zvoleném připnutém bodě (graf v kroku 5). */
+function updateProbeSeries(sel = S.seriesSel) {
+  const D = S.dambreak;
+  if (!D?.rec?.t.length || !S.probes.length) { if (store.get().probeSeries) set({ probeSeries: null }); return; }
+  const k = sel == null || sel >= S.probes.length ? S.probes.length - 1 : sel;
+  S.seriesSel = k;
+  const p = S.probes[k], j = D.grid.indexOf(...p.xy);
+  if (j < 0) { set({ probeSeries: { k, n: S.probes.length, outside: true } }); return; }
+  const sr = seriesAt(D.rec, j), d = describeSeries(sr);
+  // přesnější obálky z řešiče (každý krok, ne jen snímky)
+  if (D.hmax && !D.initialWet[j]) {
+    if (D.hmax[j] > d.peak) d.peak = D.hmax[j];
+    if (D.tPeak?.[j] === D.tPeak?.[j]) d.tPeak = D.tPeak[j];
+    if (D.arrival?.[j] === D.arrival?.[j]) d.arrival = D.arrival[j];
+    if (D.vmax?.[j] > d.vmax) d.vmax = D.vmax[j];
+    if (D.wetTime) d.duration = D.wetTime[j];
+    d.hazard = hazardClass(D.hmax[j], D.vmax?.[j] ?? 0, D.hvmax?.[j] ?? 0);
+  }
+  if (D.ens) {
+    const vals = [D, D.ens.fast, D.ens.slow].filter(Boolean);
+    const arr = vals.map((a) => a.arrival[j]).filter((x) => x === x);
+    const pk = vals.map((a) => a.hmax[j]);
+    d.range = { arrival: arr.length ? [Math.min(...arr), Math.max(...arr)] : null, missing: vals.length - arr.length, peak: [Math.min(...pk), Math.max(...pk)] };
+  }
+  const z = D.z?.[j];
+  set({ probeSeries: { k, n: S.probes.length, label: `bod ${k + 1}`, t: sr.t, h: sr.h, v: sr.v, z: z ?? null, d, reservoir: !!(D.initialWet ?? reservoirCells(D))[j] } });
+}
+function selectProbeSeries(k) { updateProbeSeries(k); }
 
 // ================================================================ 3D pohled
 const V3 = { view: null, mod: null, timer: null, seq: 0, dcache: [], maps: new Map() };
@@ -585,17 +628,19 @@ function set3DOverlays() {
 function setExaggeration(x) { V3.view?.setExaggeration(x); }
 
 // ---- záznam snímků vlny pro přehrávání: řídce (jen mokré buňky, hloubka v cm)
-function recordFrame(D, t, h) {
-  const rec = (D.rec ??= { t: [], idx: [], val: [], bytes: 0 });
+function recordFrame(D, t, h, u, v) {
+  const rec = (D.rec ??= { t: [], idx: [], val: [], vu: [], vv: [], bytes: 0 });
   if (rec.t.length && t <= rec.t[rec.t.length - 1] + 1e-6) return;
   let n = 0;
   for (let i = 0; i < h.length; i++) if (h[i] > 0.01) n++;
-  const idx = new Uint32Array(n), val = new Uint16Array(n);
-  for (let i = 0, k = 0; i < h.length; i++) if (h[i] > 0.01) { idx[k] = i; val[k++] = Math.min(65535, Math.round(h[i] * 100)); }
-  rec.t.push(t); rec.idx.push(idx); rec.val.push(val); rec.bytes += n * 6;
+  const idx = new Uint32Array(n), val = new Uint16Array(n), vu = new Int16Array(n), vv = new Int16Array(n);
+  const cl = (x) => Math.max(-32767, Math.min(32767, Math.round(x * 100)));
+  for (let i = 0, k = 0; i < h.length; i++) if (h[i] > 0.01) { idx[k] = i; val[k] = Math.min(65535, Math.round(h[i] * 100)); if (u) { vu[k] = cl(u[i]); vv[k] = cl(v[i]); } k++; }
+  rec.t.push(t); rec.idx.push(idx); rec.val.push(val); rec.vu.push(vu); rec.vv.push(vv); rec.bytes += n * 10;
   if (rec.bytes > 400e6) {
-    for (const k of ['t', 'idx', 'val']) rec[k] = rec[k].filter((_, i) => i % 2 === 0 || i === rec.t.length - 1);
-    rec.bytes = rec.idx.reduce((a, x) => a + x.length * 6, 0);
+    const keep = (_, i) => i % 2 === 0 || i === rec.t.length - 1;
+    for (const k of ['t', 'idx', 'val', 'vu', 'vv']) rec[k] = rec[k].filter(keep);
+    rec.bytes = rec.idx.reduce((a, x) => a + x.length * 10, 0);
   }
 }
 function denseFrame(D, k) {
@@ -610,6 +655,15 @@ function denseFrame(D, k) {
   c.push({ D, k, a });
   return a;
 }
+/** Rychlost snímku k jako hustá pole (m/s). */
+function denseVel(D, k) {
+  if (V3.vcache?.D === D && V3.vcache.k === k) return V3.vcache;
+  const N = D.grid.width * D.grid.height, u = new Float32Array(N), v = new Float32Array(N);
+  const idx = D.rec.idx[k], a = D.rec.vu[k], b = D.rec.vv[k];
+  for (let m = 0; m < idx.length; m++) { u[idx[m]] = a[m] / 100; v[idx[m]] = b[m] / 100; }
+  return (V3.vcache = { D, k, u, v });
+}
+const frameIndex = (D, t) => { const T = D.rec.t; let k = 0; while (k < T.length - 1 && T[k + 1] <= t + 1e-6) k++; return k; };
 function waveAt(D, t) {
   const T = D.rec.t;
   let k = 0;
@@ -721,7 +775,8 @@ function setupPlayer() {
 function stopPlayback() { V3.playing = false; setPlayer({ playing: false }); }
 function setView(v) {
   set((s) => ({ params: { ...s.params, view: v } }));
-  if (v === 'play') { if (V3.playT == null) setupPlayer(); draw2DPlay(); lastPlayK = -1; trackPlayback(); } else { showBreakRaster(v); if (S.dambreak?.tracker) publishObjects(); }
+  S.arrowsK = -1;
+  if (v === 'play') { if (V3.playT == null) setupPlayer(); draw2DPlay(); lastPlayK = -1; trackPlayback(); redrawArrows(); } else { showBreakRaster(v); if (S.dambreak?.tracker) publishObjects(); }
   refreshProbes();
 }
 function togglePlayback() {
@@ -757,6 +812,7 @@ function seek(t) {
 function drawPlay() {
   draw2DPlay();
   trackPlayback();
+  if (S.arrows && S.dambreak?.rec) { const k = frameIndex(S.dambreak, V3.playT); if (k !== S.arrowsK) { S.arrowsK = k; S.arrows.redraw(); } }
   if (V3.view && store.get().v3.open) {
     update3DWater();
     if (V3.hover) probe3D(V3.hover.cx, V3.hover.cy);
@@ -907,7 +963,9 @@ function initBreakObjects(D) {
   const g = D.grid, N = g.width * g.height;
   D.hmaxRun = new Float32Array(N);
   D.firstRun = new Float32Array(N).fill(NaN);
+  D.firstCut = new Float32Array(N).fill(NaN); // čas, kdy hloubka poprvé překročí 0,3 m (doprava)
   D.tracker = createTracker(g, null);
+  D.lines = createLineTracker(g);
   D.tiles = { done: new Set(), pending: [], queued: new Set(), busy: 0, failed: 0 };
   set({ breakObjects: { summary: { hit: 0, wet: 0, vyznamne: 0, t: 0 }, list: [], tiles: { done: 0, pending: 0 } } });
   clearInterval(D.tileTimer);
@@ -923,6 +981,7 @@ function absorbFrame(D, t, h) {
     if (v <= 0.05 || ex[i]) continue;
     if (v > hm[i]) hm[i] = v;
     if (fr[i] !== fr[i]) { fr[i] = t; queueTile(D, i); }
+    if (v > CUT_DEPTH && D.firstCut[i] !== D.firstCut[i]) D.firstCut[i] = t;
   }
 }
 function queueTile(D, i) {
@@ -943,17 +1002,21 @@ function fetchTiles(D) {
       queryLayer('stavebniObjekt', bb, { maxFeatures: 20000 }),
       queryLayer('obec', bb),
       queryLayer('budova', bb, { maxFeatures: 5000, where: "druhbud <> 'budova blíže neurčená'" }).catch(() => ({ features: [] })),
-    ]).then(([bud, obce, zab]) => {
+      queryLayer('silnice', bb).catch(() => ({ features: [] })),
+      queryLayer('zeleznice', bb).catch(() => ({ features: [] })),
+    ]).then(([bud, obce, zab, sil, zel]) => {
       if (S.dambreak !== D) return;
       T.done.add(k);
       addFeatures(D.tracker, { bud, obce, zab });
+      addLines(D.lines, sil, 'silnice', D.tracker.exclude);
+      addLines(D.lines, zel, 'zeleznice', D.tracker.exclude);
     }).catch(() => { T.failed++; T.done.add(k); }) // neopakovat; chyba se ukáže v souhrnu
       .finally(() => {
         T.busy--;
         if (S.dambreak !== D) return;
         publishObjects();
         // po konci simulace a stažení všech dlaždic souhrn dopadů
-        if (!T.busy && !T.pending.length && D.hmax) breakImpacts();
+        if (!T.busy && !T.pending.length && D.hmax) { breakImpacts(); if (D.ens) publishEnsemble(); }
       });
   }
 }
@@ -985,8 +1048,25 @@ function publishObjects(tShown = null) {
     if (it.vyznamna) Object.assign(st, { weight: 2.5, color: '#5b2a86' });
     lyr.setStyle(st);
   });
+  // doprava: přerušené úseky do zobrazeného času
+  const roads = lineStates(D.lines, D.hmaxRun, D.firstCut, tShown == null ? D.h : (() => { const { A, B, f } = waveAt(D, tShown); return B && f > 0.5 ? B : A; })(), tShown);
+  if (!S.roads) S.roads = L.layerGroup().addTo(map);
+  S.roads.clearLayers();
+  for (const r of roads) {
+    for (const seg of cutSegments(r.item, D.hmaxRun, D.firstCut, tShown)) {
+      L.polyline(seg.map((p) => toWgs(...p).reverse()), { color: r.kind === 'zeleznice' ? '#3b0f70' : '#e31a1c', weight: 5, opacity: 0.9, dashArray: r.kind === 'zeleznice' ? '6 4' : null })
+        .bindTooltip(`<b>${esc(r.name)}</b>${r.typ ? ` (${esc(r.typ)})` : ''}<br>přerušeno za ${fmtDur(r.t)} · zaplaveno ${fmt(r.length)} m · max. ${fmt(r.maxD, 1)} m`).addTo(S.roads);
+    }
+  }
   const tl = D.tiles;
   set({ breakObjects: {
+    // v seznamu jedna řádka na komunikaci (ZABAGED ji dělí na úseky)
+    roads: Object.values(roads.reduce((acc, { item, ...r }) => {
+      const k = `${r.kind}:${r.name}`, a = acc[k];
+      if (!a) { const p0 = cutSegments(item, D.hmaxRun, D.firstCut, tShown)[0]?.[0] ?? item.pts[0]; acc[k] = { ...r, id: k, x: p0[0], y: p0[1] }; }
+      else { a.length += r.length; a.maxD = Math.max(a.maxD, r.maxD); a.cutNow = a.cutNow || r.cutNow; }
+      return acc;
+    }, {})),
     summary: { ...trackerSummary(T, now, tShown), t },
     list: affectedList(T, now, tShown),
     tiles: { done: tl.done.size, pending: tl.pending.length + tl.busy, failed: tl.failed },
@@ -1009,7 +1089,7 @@ function trackPlayback() {
 }
 function focusObject(o) {
   map.flyTo(toWgs(o.x, o.y).reverse(), Math.max(map.getZoom(), 17), { duration: 0.6 });
-  const lyr = S.dambreak?.tracker?.layers.get(o.j);
+  const lyr = o.j != null ? S.dambreak?.tracker?.layers.get(o.j) : null;
   if (lyr) setTimeout(() => lyr.openTooltip(), 700);
 }
 function exportObjects() {
@@ -1237,13 +1317,14 @@ function startBreak() {
   clearTimeout(sharpTimer); sharpSeq++;
   if (S.shoreLayer) { map.removeLayer(S.shoreLayer); S.shoreLayer = null; }
   setBreakState('running');
-  set({ breakInfo: null, breakT: null, outflow: null, breakImpacts: null, breakObjects: null });
+  set({ breakInfo: null, breakT: null, outflow: null, breakImpacts: null, breakObjects: null, ensemble: null, probeSeries: null });
   if (S.buildings) { map.removeLayer(S.buildings); S.buildings = null; }
+  if (S.arrows) { map.removeLayer(S.arrows); S.arrows = null; }
+  if (S.roads) { map.removeLayer(S.roads); S.roads = null; }
   const p = P();
-  worker.postMessage({
-    type: 'dambreak', run: S.runId,
-    opt: { level: S.level, damLine: S.damLine, res: +p.res2d, downstreamKm: +p.km, mode: p.mode, hours: +p.hours, frameEvery: Math.max(30, Math.round(+p.hours * 3600 / 240)) },
-  });
+  S.breakOpt = { level: S.level, damLine: S.damLine, res: +p.res2d, downstreamKm: +p.km, mode: p.mode, hours: +p.hours, frameEvery: Math.max(30, Math.round(+p.hours * 3600 / 240)) };
+  worker.postMessage({ type: 'dambreak', run: S.runId, opt: S.breakOpt });
+  updateUrl();
   status('Připravuji 2D model…', 'busy');
 }
 function pauseResume() {
@@ -1266,6 +1347,8 @@ function finishObjects(D) {
     if (D.hmax[i] > D.hmaxRun[i]) D.hmaxRun[i] = D.hmax[i];
     const a = D.arrival?.[i];
     if (a === a && a != null && !(D.firstRun[i] <= a)) D.firstRun[i] = a;
+    // přerušení dopravy: první překročení 0,3 m mezi snímky neznáme přesně → nejdřív příchod vody
+    if (D.hmaxRun[i] > CUT_DEPTH && D.firstCut[i] !== D.firstCut[i]) D.firstCut[i] = D.firstRun[i];
     if (D.hmaxRun[i] > 0.05) queueTile(D, i);
   }
   publishObjects();
@@ -1274,8 +1357,10 @@ function finishObjects(D) {
 function onBreakReset() {
   S.dambreak = null;
   setBreakState('idle');
-  set({ breakInfo: null, breakT: null, outflow: null, breakImpacts: null, breakObjects: null });
+  set({ breakInfo: null, breakT: null, outflow: null, breakImpacts: null, breakObjects: null, ensemble: null, probeSeries: null });
   if (S.buildings) { map.removeLayer(S.buildings); S.buildings = null; }
+  if (S.arrows) { map.removeLayer(S.arrows); S.arrows = null; }
+  if (S.roads) { map.removeLayer(S.roads); S.roads = null; }
   stopPlayback(); V3.playT = null; setupPlayer();
   if (S.res) drawReservoir();
   refreshProbes();
@@ -1297,30 +1382,148 @@ function onBreakInit(m) {
   set({ breakInfo: { Vw: m.Vw, hb: m.hb, breach: m.breach, peaks: m.peakEstimates } });
   status('Simulace protržení běží – průběh v kroku 5, lze ji pozastavit.', 'busy');
 }
+const BREAK_LEGENDS = {
+  hmax: 'Max. hloubka vlny', h: 'Hloubka v čase', arrival: 'Čas prvního zaplavení (> 10 cm)',
+  vmax: 'Max. rychlost proudění', hazard: 'Ohrožení (AIDR 7-3, z obálek h, v, h·v)',
+  tpeak: 'Čas kulminace (max. hladiny)', duration: 'Doba zaplavení (> 10 cm)',
+  unc: 'Nejistota rozlivu (scénáře průlomu a drsnosti)', arrmin: 'Nejdřívější zaplavení ze všech scénářů',
+};
 async function showBreakRaster(kind) {
   const D = S.dambreak;
   if (!D?.grid || (kind === 'h' && !D.h) || (kind !== 'h' && !D.hmax)) return;
-  const g = D.grid, hrs = +P().hours;
-  let color;
-  if (kind === 'h') color = (i) => (D.h[i] > 0.05 ? depthColor(D.h[i], 10) : null);
-  else if (kind === 'hmax') color = (i) => (D.hmax[i] > 0.05 && !D.initialWet[i] ? depthColor(D.hmax[i], 10) : null);
-  else { const inRes = reservoirCells(D); color = (i) => (D.arrival[i] === D.arrival[i] && !inRes[i] ? timeColor(D.arrival[i], hrs * 3600) : null); }
+  const g = D.grid, hrs = +P().hours, T = hrs * 3600;
+  const inRes = kind !== 'h' && kind !== 'hmax' ? reservoirCells(D) : null;
+  const ok = (i) => D.hmax[i] > 0.05 && !D.initialWet[i] && !(inRes && inRes[i]);
+  let color, stops;
+  const depthStops = () => [0.5, 2, 5, 10].map((d) => [depthColor(d, 10), `${fmt(d, 1)} m`]);
+  const timeStops = (tmax) => [0, 0.25, 0.5, 0.75, 1].map((f) => [timeColor(f * tmax, tmax), fmtDur(f * tmax)]);
+  if (kind === 'h') { color = (i) => (D.h[i] > 0.05 ? depthColor(D.h[i], 10) : null); stops = depthStops(); }
+  else if (kind === 'hmax') { color = (i) => (ok(i) ? depthColor(D.hmax[i], 10) : null); stops = depthStops(); }
+  else if (kind === 'arrival') { color = (i) => (D.arrival[i] === D.arrival[i] && !inRes[i] ? timeColor(D.arrival[i], T) : null); stops = timeStops(T); }
+  else if (kind === 'tpeak') { color = (i) => (ok(i) && D.tPeak?.[i] === D.tPeak[i] ? timeColor(D.tPeak[i], T) : null); stops = timeStops(T); }
+  else if (kind === 'duration') { color = (i) => (ok(i) && D.wetTime?.[i] > 0 ? timeColor(D.wetTime[i], T) : null); stops = timeStops(T); }
+  else if (kind === 'vmax') {
+    const lut = Array.from({ length: 121 }, (_, k) => [...speedColor(k / 20).match(/\d+/g).map(Number), 215]);
+    color = (i) => (ok(i) && D.vmax?.[i] > 0.05 ? lut[Math.min(120, Math.round(D.vmax[i] * 20))] : null);
+    stops = [0.5, 1, 2, 4, 6].map((v) => [speedColor(v), `${fmt(v, 1)} m/s`]);
+  } else if (kind === 'unc') {
+    const E = D.ens ?? {}, lo = E.slow?.hmax, hi = E.fast?.hmax;
+    const C = { all: [33, 102, 172, 200], base: [103, 169, 207, 200], hi: [253, 174, 97, 200] };
+    color = (i) => {
+      if (inRes[i] || D.initialWet[i]) return null;
+      const b = D.hmax[i] > 0.05, l = lo ? lo[i] > 0.05 : b, h = hi ? hi[i] > 0.05 : b;
+      return b && l ? C.all : b ? C.base : h ? C.hi : null;
+    };
+    stops = [[C.all, 'zaplaveno ve všech scénářích'], [C.base, 'v základním, ne v příznivém'], [C.hi, 'jen v nepříznivém scénáři']];
+  } else if (kind === 'arrmin') {
+    const E = D.ens ?? {};
+    color = (i) => {
+      if (inRes[i]) return null;
+      const t = Math.min(...[D.arrival[i], E.fast?.arrival[i], E.slow?.arrival[i]].filter((x) => x === x && x != null));
+      return isFinite(t) ? timeColor(t, T) : null;
+    };
+    stops = timeStops(T);
+  } else if (kind === 'hazard') {
+    const rgb = HAZARD_CLASSES.map((c) => [...[1, 3, 5].map((o) => parseInt(c.color.slice(o, o + 2), 16)), 215]);
+    color = (i) => { if (!ok(i)) return null; const k = hazardClass(D.hmax[i], D.vmax?.[i] ?? 0, D.hvmax?.[i] ?? 0); return k ? rgb[k - 1] : null; };
+    stops = HAZARD_CLASSES.map((c) => [c.color, `${c.k} – ${c.text}`]);
+  }
   const { canvas, bounds } = renderGrid(g, color, null, 1400);
   const url = await canvasUrl(canvas);
   if (S.dambreak !== D) { URL.revokeObjectURL(url); return; }
   if (S.overlay) { if (typeof S.overlay._url === 'string') URL.revokeObjectURL(S.overlay._url); map.removeLayer(S.overlay); }
   S.overlay = L.imageOverlay(url, bounds, { opacity: 0.85 }).addTo(map);
   S.overlay._url = url;
-  const stops = kind === 'arrival' ? [0, 0.25, 0.5, 0.75, 1].map((f) => [timeColor(f * hrs * 3600, hrs * 3600), `${fmt(f * hrs * 60)} min`])
-    : [0.5, 2, 5, 10].map((d) => [depthColor(d, 10), `${fmt(d, 1)} m`]);
-  set({ legend: { title: kind === 'arrival' ? 'Čas prvního zaplavení (> 10 cm)' : kind === 'hmax' ? 'Max. hloubka vlny' : 'Hloubka v čase', stops } });
+  set({ legend: { title: BREAK_LEGENDS[kind], stops } });
+  redrawArrows();
 }
+// ---- pásmo nejistoty: scénáře průlomu a drsnosti (Wahl 2004; Manning dle krytu údolí)
+// Rozptyl regresí průlomu: šířka ±1/3 řádu, doba vzniku ±2/3 řádu (Froehlich), kulminace
+// ±1/2 až 1 řád. Dva mezní scénáře spolu se základním dávají pásmo, nikoli pravděpodobnost.
+const MANNING = 0.045;
+const ENS_SCENARIOS = (mode) => (mode === 'instant'
+  ? [
+    { key: 'fast', label: 'nepříznivý', manning: 0.035, note: 'menší drsnost údolí (n = 0,035)' },
+    { key: 'slow', label: 'příznivý', manning: 0.065, note: 'větší drsnost údolí (n = 0,065)' },
+  ]
+  : [
+    { key: 'fast', label: 'nepříznivý', widthFactor: 10 ** (1 / 3), timeFactor: 10 ** (-2 / 3), manning: 0.035, note: 'širší a rychlejší průlom, menší drsnost' },
+    { key: 'slow', label: 'příznivý', widthFactor: 10 ** (-1 / 3), timeFactor: 10 ** (2 / 3), manning: 0.065, note: 'užší a pomalejší průlom, větší drsnost' },
+  ]);
+function startEnsemble() {
+  const D = S.dambreak;
+  if (!D?.hmax || !S.breakOpt) return;
+  D.ens = {};
+  const sc = ENS_SCENARIOS(S.breakOpt.mode);
+  set({ ensemble: { running: true, k: 0, n: sc.length, t: 0, tEnd: S.breakOpt.hours * 3600, results: [] } });
+  worker.postMessage({ type: 'ensemble', run: S.runId, opt: { ...S.breakOpt, frameEvery: Math.max(60, S.breakOpt.frameEvery) }, scenarios: sc });
+  status('Počítám pásmo nejistoty (2 další simulace)…', 'busy');
+}
+function onEnsembleResult(m) {
+  const D = S.dambreak;
+  if (!D?.ens) return;
+  D.ens[m.key] = m;
+  // dotáhnout budovy i pro území zaplavené jen v tomto scénáři
+  if (D.tiles) { const ex = D.tracker.exclude; for (let i = 0; i < m.hmax.length; i++) if (m.hmax[i] > 0.05 && !(ex && ex[i]) && !D.initialWet[i]) queueTile(D, i); }
+  publishEnsemble();
+  if (m.k === m.n - 1) { set((s) => ({ ensemble: { ...s.ensemble, running: false } })); status('Pásmo nejistoty spočteno.', 'ok'); }
+}
+/** Souhrn scénářů: kulminace, plocha, zasažené budovy a první zasažení. */
+function publishEnsemble() {
+  const D = S.dambreak, E = D?.ens;
+  if (!E) return;
+  const ex = reservoirCells(D), g = D.grid, cell = g.res * g.res;
+  const info = store.get().breakInfo, outflow = store.get().outflow ?? [];
+  const summarize = (key, label, note, a, series, breach, manning) => {
+    let area = 0;
+    for (let i = 0; i < a.hmax.length; i++) if (a.hmax[i] > 0.05 && !ex[i]) area += cell;
+    let qmax = 0, tq = null;
+    for (const [t, q] of series) if (q > qmax) { qmax = q; tq = t; }
+    let n = 0, first = Infinity;
+    if (D.tracker) for (const it of D.tracker.items) {
+      if (it.src !== 'RÚIAN') continue;
+      let d = 0, t = Infinity;
+      for (const i of it.cells) { if (a.hmax[i] > d) d = a.hmax[i]; if (a.arrival[i] < t) t = a.arrival[i]; }
+      if (d > 0.05) { n++; if (t < first) first = t; }
+    }
+    return { key, label, note, area, qmax, tq, buildings: n, first: isFinite(first) ? first : null, width: breach?.avgWidth, tf: breach?.failureTime, manning, series };
+  };
+  const rows = [];
+  const sc = ENS_SCENARIOS(S.breakOpt.mode);
+  const fast = E.fast, slow = E.slow;
+  if (fast) rows.push(summarize('fast', sc[0].label, sc[0].note, fast, fast.series, fast.breach, sc[0].manning));
+  rows.push(summarize('base', 'základní', 'Froehlich 2008, n = 0,045', D, outflow, info?.breach, MANNING));
+  if (slow) rows.push(summarize('slow', sc[1].label, sc[1].note, slow, slow.series, slow.breach, sc[1].manning));
+  set((s) => ({ ensemble: { ...s.ensemble, results: rows } }));
+  if (P().view === 'unc') showBreakRaster('unc');
+  updateProbeSeries();
+}
+
+// ---- šipky rychlosti proudění (přepínač ve vizualizaci)
+/** Pole rychlostí k zobrazení: přehrávání → snímek v čase, okamžitá → poslední snímek, obálky → směr při max. rychlosti. */
+function arrowField() {
+  const D = S.dambreak;
+  if (!D?.grid) return null;
+  const view = P().view;
+  if (view === 'play' && D.rec?.t.length && V3.playT != null) { const f = denseVel(D, frameIndex(D, V3.playT)); return { grid: D.grid, u: f.u, v: f.v }; }
+  if ((view === 'h' || !D.vxAtMax) && D.u) return { grid: D.grid, u: D.u, v: D.v };
+  if (D.vxAtMax) return { grid: D.grid, u: D.vxAtMax, v: D.vyAtMax };
+  return null;
+}
+function redrawArrows() {
+  const on = !!P().showVel && !!S.dambreak?.grid;
+  if (on && !S.arrows) S.arrows = new ArrowLayer(arrowField).addTo(map);
+  else if (!on && S.arrows) { map.removeLayer(S.arrows); S.arrows = null; }
+  S.arrows?.redraw();
+}
+function setShowVel() { redrawArrows(); }
+
 let drawingFrame = false;
 async function onFrame(m) {
   const D = S.dambreak;
   if (!D?.grid) return;
-  D.h = m.h; D.t = m.t;
-  recordFrame(D, m.t, m.h);
+  D.h = m.h; D.u = m.u; D.v = m.v; D.t = m.t;
+  recordFrame(D, m.t, m.h, m.u, m.v);
   refreshProbes();
   if (m.outflow.length > 1) set({ outflow: m.outflow.slice() });
   absorbFrame(D, m.t, m.h);
@@ -1339,6 +1542,120 @@ function onBreakDone(m) {
   status(`Simulace protržení dokončena; z oblasti odteklo ${fmt(m.outflowVolume / 1e6, 2)} mil. m³.`, 'ok');
 }
 
+// ================================================================ scénář: export, import, odkaz
+// Scénář = hráz (existující nádrž podle id A05, nebo body osy ve WGS84), parametry, hladina,
+// připnuté body a příznak, zda spustit simulaci protržení. V URL je v části za # jako
+// čitelné parametry (n= nebo d=, h=, fb=, …), takže odkaz jde poslat a ručně upravit.
+const SCENARIO_PARAMS = { height: 'h', freeboard: 'fb', res: 'r', side: 'sd', mode: 'm', res2d: 'r2', km: 'km', hours: 'hrs' };
+const r6 = (v) => Math.round(v * 1e6) / 1e6;
+function scenarioState() {
+  const p = P();
+  const sc = { v: 1, app: 'prehrady' };
+  if (S.existing?.nazev || store.get().res?.existing) {
+    const n = (store.get().nadrze ?? []).find((q) => q.nazev === (S.existing?.nazev ?? store.get().res?.existing?.nazev));
+    if (n) sc.nadrz = { id: n.id, nazev: n.nazev };
+  }
+  if (!sc.nadrz && S.pts.length >= 2) sc.dam = S.pts.map((q) => [r6(q.lat), r6(q.lng)]);
+  sc.params = Object.fromEntries(Object.keys(SCENARIO_PARAMS).map((k) => [k, p[k]]));
+  if (S.level != null) sc.level = Math.round(S.level * 100) / 100;
+  if (S.probes.length) sc.probes = S.probes.map((q) => [r6(q.ll.lat), r6(q.ll.lng)]);
+  if (S.dambreak?.grid) sc.simulate = true;
+  const c = map.getCenter();
+  sc.view = [r6(c.lat), r6(c.lng), map.getZoom()];
+  return sc;
+}
+function scenarioToHash(sc) {
+  const q = new URLSearchParams();
+  if (sc.nadrz) q.set('n', sc.nadrz.id);
+  else if (sc.dam) q.set('d', sc.dam.map(([a, b]) => `${a},${b}`).join(';'));
+  for (const [k, short] of Object.entries(SCENARIO_PARAMS)) if (sc.params?.[k] != null && String(sc.params[k]) !== String(DEFAULT_PARAMS[k])) q.set(short, sc.params[k]);
+  if (sc.level != null) q.set('lvl', sc.level);
+  if (sc.probes?.length) q.set('p', sc.probes.map(([a, b]) => `${a},${b}`).join(';'));
+  if (sc.simulate) q.set('sim', '1');
+  if (sc.view) q.set('v', sc.view.join(','));
+  return q.toString();
+}
+function hashToScenario(hash) {
+  const q = new URLSearchParams(hash.replace(/^#/, ''));
+  if (!q.has('n') && !q.has('d')) return null;
+  const pts = (v) => v.split(';').map((t) => t.split(',').map(Number)).filter((a) => a.length === 2 && a.every(isFinite));
+  const sc = { v: 1, params: {} };
+  if (q.has('n')) sc.nadrz = { id: +q.get('n') };
+  else sc.dam = pts(q.get('d'));
+  for (const [k, short] of Object.entries(SCENARIO_PARAMS)) if (q.has(short)) sc.params[k] = q.get(short);
+  if (q.has('lvl')) sc.level = +q.get('lvl');
+  if (q.has('p')) sc.probes = pts(q.get('p'));
+  if (q.get('sim') === '1') sc.simulate = true;
+  if (q.has('v')) sc.view = q.get('v').split(',').map(Number);
+  return sc;
+}
+let applyingScenario = false;
+/** Zapíše scénář do adresy (bez nového záznamu v historii). */
+function updateUrl() {
+  if (applyingScenario) return;
+  const h = S.res || S.pts.length >= 2 ? scenarioToHash(scenarioState()) : '';
+  history.replaceState(null, '', h ? `#${h}` : location.pathname + location.search);
+}
+const waitFor = (pred, ms = 600000) => new Promise((res, rej) => {
+  const t0 = Date.now();
+  const tick = () => { if (pred()) res(); else if (Date.now() - t0 > ms) rej(new Error('časový limit')); else setTimeout(tick, 300); };
+  tick();
+});
+/** Obnoví scénář: hráz → zátopa → hladina → body → případně simulace protržení. */
+async function applyScenario(sc) {
+  if (!sc || (!sc.nadrz && !(sc.dam?.length >= 2))) throw new Error('Scénář neobsahuje hráz.');
+  applyingScenario = true;
+  try {
+    if (sc.params) set((s) => ({ params: { ...s.params, ...Object.fromEntries(Object.entries(sc.params).filter(([k]) => k in SCENARIO_PARAMS)) } }));
+    if (sc.nadrz) {
+      await waitFor(() => store.get().nadrze, 30000);
+      const n = store.get().nadrze.find((q) => q.id === sc.nadrz.id) ?? store.get().nadrze.find((q) => q.nazev === sc.nadrz.nazev);
+      if (!n) throw new Error(`Nádrž ${sc.nadrz.nazev ?? sc.nadrz.id} v seznamu není.`);
+      loadExisting(n);
+    } else {
+      if (S.drawing) finishDrawing(true);
+      S.pts = sc.dam.map(([a, b]) => L.latLng(a, b));
+      redrawDam();
+      set({ tab: 'new' });
+      map.fitBounds(L.latLngBounds(S.pts).pad(3));
+      await compute();
+    }
+    const run = S.runId;
+    await waitFor(() => S.res || store.get().status.kind === 'error' || S.runId !== run);
+    if (!S.res || S.runId !== run) return;
+    if (sc.level != null) setLevel(sc.level);
+    if (sc.view?.length === 3) map.setView([sc.view[0], sc.view[1]], sc.view[2]);
+    for (const [a, b] of sc.probes ?? []) addProbe(L.latLng(a, b));
+    if (sc.simulate) { await new Promise((r) => setTimeout(r, 300)); startBreak(); }
+  } finally {
+    applyingScenario = false;
+    updateUrl();
+  }
+}
+function exportScenario() {
+  const sc = scenarioState();
+  sc.saved = new Date().toISOString();
+  sc.url = `${location.origin}${location.pathname}#${scenarioToHash(sc)}`;
+  const name = (sc.nadrz?.nazev ?? 'hraz').replace(/[^\p{L}\p{N}]+/gu, '_');
+  download(`scenar_${name}.json`, JSON.stringify(sc, null, 2), 'application/json');
+}
+async function importScenario(file) {
+  try {
+    const sc = JSON.parse(await file.text());
+    if (sc.app && sc.app !== 'prehrady') throw new Error('Soubor není scénář této aplikace.');
+    await applyScenario(sc);
+  } catch (e) { status('Scénář nelze načíst: ' + e.message, 'error'); }
+}
+async function copyLink() {
+  updateUrl();
+  try { await navigator.clipboard.writeText(location.href); status('Odkaz na scénář zkopírován do schránky.', 'ok'); }
+  catch { status('Odkaz je v adresním řádku prohlížeče.', 'info'); }
+}
+function scenarioFromUrl() {
+  const sc = hashToScenario(location.hash);
+  if (sc) applyScenario(sc).catch((e) => status('Scénář z odkazu nelze načíst: ' + e.message, 'error'));
+}
+
 // ================================================================ mezipaměť DMR
 async function refreshCache() { set({ cache: await cacheStats().catch(() => null) }); }
 async function clearCache() { await clearTileCache(); refreshCache(); }
@@ -1351,6 +1668,8 @@ export const engine = {
     initWorker();
     loadNadrze();
     refreshCache();
+    scenarioFromUrl();
+    window.addEventListener('hashchange', scenarioFromUrl); // vložený jiný odkaz bez načtení stránky
     setInterval(refreshCache, 60000);
     window.__app = { S, get map() { return map; }, V3, store, setDam: (pts) => { S.pts = pts.map((p) => L.latLng(p)); redrawDam(); map.fitBounds(L.latLngBounds(S.pts).pad(3)); } };
   },
@@ -1363,7 +1682,9 @@ export const engine = {
   // plnění a přítoky
   stationChanged: updateMzpFromStation, areaChanged: updateMzpFromStation, mzpChanged: updateFillEstimate, simulateFill, selectTok,
   // protržení
-  startBreak, pauseResume, resetBreak, setView, breakImpacts, focusObject, exportObjects,
+  startBreak, pauseResume, resetBreak, setView, breakImpacts, focusObject, exportObjects, setShowVel, selectProbeSeries, startEnsemble,
+  // scénář
+  exportScenario, importScenario, copyLink,
   // sonda, 3D, přehrávač
   setProbeMode, clearProbes, attach3D, open3D, close3D, set3DTexture, set3DOverlays, update3DWater, setExaggeration,
   togglePlayback, seek,

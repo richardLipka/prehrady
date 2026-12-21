@@ -13,10 +13,17 @@ republice z otevřených dat:
    šíření vlny (local inertial, LISFLOOD-FP) – animace hloubek, max. hloubky, čas prvního
    zaplavení, výtok z nádrže a pokles hladiny, průběžně sledované zasažené budovy a významné
    objekty (škola, hasiči, zdravotnictví…) s časem zaplavení a hloubkou, obce.
+5. **Ohrožení a nejistota:** mapy max. rychlosti, kulminace, doby zaplavení a tříd ohrožení
+   H1–H6 (AIDR 7-3), šipky rychlosti proudění, průběh hloubky a rychlosti v připnutém bodě,
+   přerušené silnice a železnice s časem, pásmo nejistoty ze dvou mezních scénářů průlomu
+   a drsnosti (Wahl 2004).
+6. **Sdílení:** scénář (hráz, parametry, hladina, body, simulace) v odkazu `#n=…`/`#d=…`,
+   uložení a načtení jako JSON.
 
 Podrobnosti: [docs/01-reserse.md](docs/01-reserse.md) (data, algoritmy, literatura, validace),
 [docs/02-architektura.md](docs/02-architektura.md) (struktura, datové struktury, paměť),
-[docs/03-analyza-kodu.md](docs/03-analyza-kodu.md) (výkon a kvalita).
+[docs/03-analyza-kodu.md](docs/03-analyza-kodu.md) (výkon a kvalita),
+[docs/05-vlna-ohrozeni-nejistoty.md](docs/05-vlna-ohrozeni-nejistoty.md) (modely vlny, ohrožení, nejistota, formát odkazu).
 
 ## Spuštění
 

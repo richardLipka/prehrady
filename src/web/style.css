@@ -249,3 +249,12 @@ div.legend i { display: inline-block; width: 12px; height: 3px; margin-right: 5p
 .obj-table tbody tr { cursor: pointer; }
 .obj-table tbody tr:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .obj-table tr.wet td:first-child { box-shadow: inset 3px 0 #d7301f; }
+.uncert { margin-top: 10px; }
+.unc-table td { white-space: nowrap; }
+.unc-table .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.probe-series { margin-top: 8px; }
+/* legenda nad přehrávačem */
+.map-legend { max-width: 320px; }
+.map-area:has(.player) .map-legend { bottom: 118px; } /* přehrávač se v úzké mapě zalomí do 2 řádků */
+.scenario-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+.scenario-bar button { padding: 3px 9px; font-size: 12px; }

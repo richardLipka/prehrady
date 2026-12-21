@@ -45,6 +45,13 @@ export const LITERATURE = [
     ['Toro E. F. (2001)', 'Shock-capturing methods for free-surface shallow flows', 'Wiley, Chichester', null],
     ['Stoker J. J. (1957)', 'Water waves: The mathematical theory with applications', 'Interscience, New York', null],
     ['Ritter A. (1892)', 'Die Fortpflanzung der Wasserwellen', 'Zeitschrift des Vereines Deutscher Ingenieure 36(33), 947–954', null],
+    ['Neal J., Villanueva I., Wright N., Willis T., Fewtrell T., Bates P. (2012)', 'How much physical complexity is needed to model flood inundation?', 'Hydrological Processes 26(15), 2264–2282', '10.1002/hyp.8339'],
+    ['Cozzolino L., Cimorelli L., Della Morte R., Pugliano G., Piscopo V., Pianese D. (2019)', 'Flood propagation modeling with the Local Inertia Approximation: Theoretical and numerical analysis of its physical limitations', 'Advances in Water Resources 133, 103422', '10.1016/j.advwatres.2019.103422'],
+    ['Ponce V. M., Taher-shamsi A., Shetty A. V. (2003)', 'Dam-breach flood wave propagation using dimensionless parameters', 'Journal of Hydraulic Engineering 129(10), 777–782', '10.1061/(ASCE)0733-9429(2003)129:10(777)'],
+  ]],
+  ['Ohrožení a nejistota', [
+    ['AIDR (2017)', 'Managing the floodplain: a guide to best practice in flood risk management in Australia, Guideline 7-3: Flood hazard', 'Australian Institute for Disaster Resilience', 'https://knowledge.aidr.org.au/media/3518/adr-guideline-7-3.pdf'],
+    ['Drbal K., Štěpánková P., Říha J., Dráb A., Satrapa L., Horský M., Friedmannová L. (2023)', 'Metodika tvorby map povodňového nebezpečí a povodňových rizik', 'VÚV TGM pro MŽP, Brno', null],
   ]],
   ['Hydrologie, normy a předpisy', [
     ['ČSN 75 1400', 'Hydrologické údaje povrchových vod', 'ÚNMZ', null],

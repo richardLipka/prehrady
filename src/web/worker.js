@@ -38,8 +38,8 @@ function runSim() {
       // přepočtený na měřítko čáry (síť 2D modelu je hrubší než DMR nádrže)
       S.series.push([s.t, (S.lastV - vRes) / Math.max(1, s.t - S.lastT), S.curve ? levelForVolume(S.curve, vRes * S.vScale) : null]);
       S.lastV = vRes; S.lastT = s.t;
-      const h = s.h.slice();
-      postMessage({ type: 'frame', run: S.run, t: s.t, h, wallMs: S.wall, outflow: S.series }, [h.buffer]);
+      const h = s.h.slice(), { u, v } = s.velocity();
+      postMessage({ type: 'frame', run: S.run, t: s.t, h, u, v, wallMs: S.wall, outflow: S.series }, [h.buffer, u.buffer, v.buffer]);
     };
     while (s.t < S.tEnd - 1e-6 && !S.stop) {
       const w0 = performance.now();
@@ -57,9 +57,49 @@ function runSim() {
     post({
       type: S.stop === 'pause' ? 'dambreak-paused' : 'dambreak-done',
       t: s.t, hmax: s.hmax.slice(), arrival: s.arrival.slice(), initialWet: s.initialWet, outflowVolume: s.outflowVolume,
+      ...envelopes(s),
     }, S.run);
   })();
 }
+
+/**
+ * Scénáře nejistoty: stejná 2D úloha s jinou šířkou a dobou vzniku průlomu a drsností.
+ * Výsledkem každého scénáře jsou obálky (max. hloubka, čas zaplavení, rychlost) a výtok.
+ */
+let ens = null;
+async function runEnsemble(m, my) {
+  if (ens) ens.cancel = true;
+  const E = (ens = { cancel: false });
+  const tEnd = m.opt.hours * 3600, every = m.opt.frameEvery ?? 300;
+  for (let k = 0; k < m.scenarios.length; k++) {
+    const sc = m.scenarios[k];
+    const sb = await setupDamBreak(dem, lastReservoir, { ...m.opt, ...sc, onStatus: statusFor(my) });
+    if (E.cancel || my !== run) return;
+    const s = sb.solver, g = sb.grid;
+    let lastV = resVolume(s, g), lastT = 0, next = every;
+    const series = [[0, 0]];
+    const w0 = performance.now();
+    while (s.t < tEnd - 1e-6) {
+      const b0 = performance.now();
+      while (performance.now() - b0 < 100 && s.t < tEnd - 1e-6) {
+        s.step(Math.min(10, next - s.t + 1e-6, tEnd - s.t + 1e-6));
+        if (s.t >= next - 1e-6) { const v = resVolume(s, g); series.push([s.t, (lastV - v) / Math.max(1, s.t - lastT)]); lastV = v; lastT = s.t; next += every; }
+      }
+      post({ type: 'ensemble-progress', k, n: m.scenarios.length, key: sc.key, t: s.t, tEnd, wallMs: performance.now() - w0 }, my);
+      await new Promise((r) => setTimeout(r, 0));
+      if (E.cancel || my !== run) return;
+    }
+    post({ type: 'ensemble-result', k, n: m.scenarios.length, key: sc.key, breach: sb.breach, series,
+      hmax: s.hmax, arrival: s.arrival, vmax: s.vmax, hvmax: s.hvmax, tPeak: s.tPeak }, my);
+  }
+  if (ens === E) ens = null;
+}
+
+/** Obálky z řešiče pro mapy rychlosti, ohrožení, kulminace a doby zaplavení. */
+const envelopes = (s) => ({
+  vmax: s.vmax.slice(), vxAtMax: s.vxAtMax.slice(), vyAtMax: s.vyAtMax.slice(), hvmax: s.hvmax.slice(),
+  tPeak: s.tPeak.slice(), wetTime: s.wetTime.slice(),
+});
 
 const status = (msg) => post({ type: 'status', msg });
 /** Hlášení stavu pro výpočet běhu r – zároveň místo, kde se zastaralý výpočet přeruší. */
@@ -92,6 +132,7 @@ onmessage = async (e) => {
   try {
     if (m.type === 'clear') {
       // nová hráz: zahodit simulaci, nádrž i syntetické dno předchozí
+      if (ens) ens.cancel = true;
       await stopSim();
       lastReservoir = null;
       dem.patches = [];
@@ -115,6 +156,7 @@ onmessage = async (e) => {
       postReservoir(r, { existing: r.existing, damLine }, my);
     } else if (m.type === 'dambreak') {
       if (!lastReservoir) throw new Error('Nejprve spočítejte nádrž.');
+      if (ens) ens.cancel = true;
       await stopSim();
       const sb = await setupDamBreak(dem, lastReservoir, { ...m.opt, onStatus: statusFor(my) });
       if (my !== run) return;
@@ -129,7 +171,7 @@ onmessage = async (e) => {
       sim = { s, g, run: my, tEnd: m.opt.hours * 3600, frameEvery: m.opt.frameEvery ?? 300, series: [], lastV: V0, lastT: 0, wall: 0,
         curve: lastReservoir.curve, vScale: V0 > 0 ? sb.Vw / V0 : 1 };
       sim.series.push([0, 0, levelForVolume(sim.curve, sb.Vw)]);
-      post({ type: 'frame', t: 0, h: s.h.slice(), wallMs: 0, outflow: sim.series.slice() }, my); // výchozí stav pro přehrávání
+      post({ type: 'frame', t: 0, h: s.h.slice(), ...s.velocity(), wallMs: 0, outflow: sim.series.slice() }, my); // výchozí stav pro přehrávání
       runSim();
     } else if (m.type === 'stop') {
       if (sim?.running) sim.stop = 'pause';
@@ -138,7 +180,11 @@ onmessage = async (e) => {
         if (m.hours) sim.tEnd = Math.max(sim.tEnd, m.hours * 3600);
         runSim();
       }
+    } else if (m.type === 'ensemble') {
+      if (!lastReservoir) throw new Error('Nejprve spočítejte nádrž.');
+      await runEnsemble(m, my);
     } else if (m.type === 'reset') {
+      if (ens) ens.cancel = true;
       await stopSim();
       post({ type: 'dambreak-reset' }, my);
     }

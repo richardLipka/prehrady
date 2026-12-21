@@ -58,7 +58,9 @@ prehrady/
 │  │  ├─ impacts.js           zasažené budovy, obyvatelé, plocha v obcích
 │  │  ├─ inflow.js            analogová stanice, MZP, simulace plnění
 │  │  ├─ breach.js            Froehlich 2008, regresní Qmax, hydrogram průlomu (Fread)
-│  │  ├─ inertial.js          2D local-inertial model (LISFLOOD-FP)
+│  │  ├─ inertial.js          2D local-inertial model (LISFLOOD-FP), obálky v, h·v, kulminace
+│  │  ├─ hazard.js            třídy ohrožení AIDR 7-3, intenzita IP, průběh v bodě
+│  │  ├─ lineTracker.js       přerušení silnic a železnic (> 0,3 m)
 │  │  ├─ damBreak.js          sestavení 2D úlohy: nádrž + hráz + průlom
 │  │  ├─ damProfile.js        profil terénu pod osou hráze, kontrola tvaru (lomy, zavázání)
 │  │  ├─ riverNet.js          říční síť: úsek pod hrází, povodí proti proudu, strom přítoků
@@ -82,6 +84,7 @@ prehrady/
 │     ├─ overlay.js           převzorkování rastru 5514 → mapa, barevné škály
 │     ├─ view3d.js           3D pohled (three.js, načítá se až na vyžádání)
 │     ├─ charts.js            SVG grafy (H–A–V, výtok, histogram plnění)
+│     ├─ arrows.js            vrstva šipek rychlosti proudění (canvas)
 │     └─ style.css
 ├─ public/data/               předpřipravená celostátní data (malá, servírovaná webem)
 ├─ data/raw/                  stažená zdrojová data (DIBAVOD, ČHMÚ gpkg) – mimo git
@@ -218,6 +221,13 @@ Tlačítka proto zůstávají aktivní i během výpočtu – lze kdykoli přej�
 Worker drží stav řešiče (`sim`) a počítá po dávkách ~100 ms; mezi nimi zpracuje zprávy
 `stop` (pozastavit – stav zůstává, lze `resume`), `reset` (zahodit vodu a vrátit zobrazení
 nádrže) i nový výpočet. Zastavení tak reaguje do ~0,3 s i při jemné mřížce.
+
+Snímky přehrávání (řídké, hloubky v cm) nesou i složky rychlosti (Int16, cm/s), takže
+průběh v připnutém bodě i šipky v libovolném čase jdou bez nového výpočtu. Po dokončení
+lze zprávou `ensemble` spustit mezní scénáře nejistoty; worker je počítá postupně
+na stejné oblasti a vrací jen obálky (`hmax`, `arrival`, `vmax`, `hvmax`, `tPeak`)
+a řadu výtoku. Stav aplikace se zrcadlí do `location.hash` (`updateUrl`) a při načtení
+se obnoví (`applyScenario`), viz docs/05.
 
 ## Tok výpočtu
 

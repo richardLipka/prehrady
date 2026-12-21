@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { useApp, store } from '../store.js';
 import { engine, fmt, fmtDur, tribColor } from '../engine.js';
 import { atLevel } from '../../core/reservoir.js';
+import { HAZARD_CLASSES } from '../../core/hazard.js';
 import { lineChart, histogram, profileChart } from '../charts.js';
 import { Chart, Field, Choice, Stats, Warn, Spinner, Impacts } from './common.jsx';
 
@@ -314,7 +315,7 @@ function TribNode({ e, depth, c }) {
 }
 
 // ================================================================ 5 · protržení
-const OBJ_FILTERS = [['vyz', 'významné'], ['obyt', 'obytné'], ['all', 'vše']];
+const OBJ_FILTERS = [['vyz', 'významné'], ['obyt', 'obytné'], ['all', 'vše'], ['road', 'doprava']];
 /** Zasažené objekty: průběžný souhrn a seznam s časem prvního zaplavení a hloubkou. */
 function BreakObjects() {
   const bo = useApp((s) => s.breakObjects);
@@ -324,7 +325,9 @@ function BreakObjects() {
   const [limit, setLimit] = useState(50);
   if (!bo) return null;
   const { summary: m, list, tiles } = bo;
-  const rows = list.filter((o) => flt === 'all' || (flt === 'vyz' ? o.vyznamna : o.obytna));
+  const roads = bo.roads ?? [];
+  const rows = flt === 'road' ? [] : list.filter((o) => flt === 'all' || (flt === 'vyz' ? o.vyznamna : o.obytna));
+  const cnt = (k) => (k === 'road' ? roads.length : k === 'all' ? list.length : list.filter((o) => (k === 'vyz' ? o.vyznamna : o.obytna)).length);
   const live = st === 'running' || play;
   return (
     <div className="objects">
@@ -333,15 +336,28 @@ function BreakObjects() {
         ['Zasažené budovy (RÚIAN)', fmt(m.hit)],
         ...(live ? [['Právě pod vodou', fmt(m.wet)]] : []),
         ['Z toho významné objekty', fmt(m.vyznamne)],
+        ['Přerušené silnice / železnice (> 0,3 m)', `${fmt(roads.filter((r) => r.kind === 'silnice').length)} / ${fmt(roads.filter((r) => r.kind === 'zeleznice').length)}`],
       ]} />
       {tiles?.pending > 0 && <p className="hint"><Spinner /> Dotahuji budovy pro nově zaplavené území ({tiles.pending} {plural(tiles.pending, 'dlaždice', 'dlaždice', 'dlaždic')} 1 × 1 km)…</p>}
       {tiles?.failed > 0 && <Warn>Budovy pro {tiles.failed} {plural(tiles.failed, 'dlaždici', 'dlaždice', 'dlaždic')} se nepodařilo stáhnout – počty mohou být nižší.</Warn>}
       <div className="row">
-        <Choice value={flt} onChange={(v) => { setFlt(v); setLimit(50); }} options={OBJ_FILTERS.map(([k, t]) => [k, `${t} (${k === 'all' ? list.length : list.filter((o) => (k === 'vyz' ? o.vyznamna : o.obytna)).length})`])} />
+        <Choice value={flt} onChange={(v) => { setFlt(v); setLimit(50); }} options={OBJ_FILTERS.map(([k, t]) => [k, `${t} (${cnt(k)})`])} />
         <span className="grow" />
         <button className="ghost" onClick={engine.exportObjects} disabled={!list.length} title="Seznam zasažených objektů do CSV">CSV</button>
       </div>
-      {rows.length ? (
+      {flt === 'road' ? (roads.length ? (
+        <table className="obj-table">
+          <thead><tr><th>přerušeno</th><th>komunikace</th><th title="délka úseku s hloubkou nad 0,3 m">zaplaveno</th><th>max.</th></tr></thead>
+          <tbody>
+            {roads.map((r) => (
+              <tr key={r.id} onClick={() => engine.focusObject(r)} className={r.cutNow && live ? 'wet' : ''} title="Zobrazit v mapě">
+                <td>{fmtDur(r.t)}</td><td>{r.name}{r.typ && r.kind === 'silnice' ? <span className="muted"> {r.typ}</span> : ''}</td>
+                <td>{r.length >= 1000 ? `${fmt(r.length / 1000, 1)} km` : `${fmt(r.length)} m`}</td><td>{fmt(r.maxD, 1)} m</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : <p className="hint">Žádná silnice I.–III. třídy ani železnice zatím není přerušena.</p>) : rows.length ? (
         <table className="obj-table">
           <thead><tr><th>čas</th><th>objekt</th><th>obec</th><th title="maximální hloubka u objektu">max.</th></tr></thead>
           <tbody>
@@ -385,7 +401,110 @@ function Drawdown({ outflow }) {
   );
 }
 
-const VIEWS = [['hmax', 'max. hloubka'], ['arrival', 'první zaplavení'], ['h', 'okamžitá'], ['play', 'přehrávání']];
+const VIEWS = [
+  ['hmax', 'max. hloubka', 'Maximální hloubka během simulace'],
+  ['vmax', 'max. rychlost', 'Maximální rychlost proudění'],
+  ['hazard', 'ohrožení', 'Třídy ohrožení H1–H6 z hloubky, rychlosti a jejich součinu (AIDR 7-3)'],
+  ['arrival', 'první zaplavení', 'Čas, kdy hloubka poprvé přesáhne 10 cm'],
+  ['tpeak', 'kulminace', 'Čas nejvyšší hladiny – potom už voda jen klesá'],
+  ['duration', 'doba zaplavení', 'Jak dlouho je místo pod vodou (> 10 cm)'],
+  ['h', 'okamžitá', 'Hloubka v posledním spočteném okamžiku'],
+  ['play', 'přehrávání', 'Animace vlny'],
+];
+/** Pásmo nejistoty: základní a dva mezní scénáře průlomu a drsnosti. */
+function Uncertainty() {
+  const en = useApp((s) => s.ensemble);
+  const st = useApp((s) => s.breakState);
+  if (st !== 'done') return null;
+  if (!en) {
+    return (
+      <div className="uncert">
+        <h3>Nejistota výsledku</h3>
+        <p className="hint">Vzorce pro průlom mají velký rozptyl: šířka ±⅓ řádu, doba vzniku ±⅔ řádu, kulminace ±½ až 1 řád (Wahl 2004). Pásmo nejistoty dopočítá dva mezní scénáře se stejnou oblastí a délkou simulace.</p>
+        <button onClick={engine.startEnsemble}>Spočítat pásmo nejistoty</button>
+      </div>
+    );
+  }
+  const rows = en.results ?? [];
+  const COL = { fast: '#d7301f', base: '#555', slow: '#2b8cbe' };
+  return (
+    <div className="uncert">
+      <h3>Nejistota výsledku</h3>
+      {en.running && (
+        <div className="progress" title="scénáře nejistoty">
+          <div className="bar" style={{ width: `${100 * (en.k + (en.t ?? 0) / (en.tEnd || 1)) / (en.n || 1)}%` }} />
+          <span>scénář {en.k + 1} / {en.n} · {fmtDur(en.t)}</span>
+        </div>
+      )}
+      {rows.length > 0 && (
+        <table className="obj-table unc-table">
+          <thead><tr><th>scénář</th><th title="průměrná šířka průlomu / doba vzniku">průlom</th><th>Qmax</th><th>plocha</th><th>budovy</th><th title="první zasažená budova">první</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key} title={r.note}>
+                <td><i className="sw" style={{ background: COL[r.key] }} />{r.label}</td>
+                <td>{isFinite(r.width) ? `${fmt(r.width)} m` : 'celá'} / {fmtDur(r.tf)}</td>
+                <td>{fmt(r.qmax)} m³/s</td>
+                <td>{fmt(r.area / 1e4)} ha</td>
+                <td>{fmt(r.buildings)}</td>
+                <td>{fmtDur(r.first)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {rows.length > 1 && (
+        <Chart deps={[rows]} draw={(el) => lineChart(el, {
+          x: rows[0].series.map((p) => p[0] / 3600), xLabel: 'čas [h]', height: 160,
+          series: rows.map((r) => ({ y: rows[0].series.map((p) => { const q = r.series.find((x) => Math.abs(x[0] - p[0]) < 1); return q ? q[1] : null; }), color: COL[r.key], label: `výtok – ${r.label} [m³/s]` })),
+        })} />
+      )}
+      <p className="hint">Mapy „nejistota rozlivu“ a „nejdřívější zaplavení“ jsou v přepínači zobrazení. Pásmo ukazuje citlivost na parametry průlomu a drsnosti, nikoli pravděpodobnost; nezahrnuje chyby DMR ani zjednodušení modelu (local-inertial podhodnocuje rychlost čela vlny v nadkritickém proudění).</p>
+    </div>
+  );
+}
+
+const UNC_VIEWS = [
+  ['unc', 'nejistota rozlivu', 'Kde je zaplaveno ve všech scénářích a kde jen v nepříznivém'],
+  ['arrmin', 'nejdřívější zaplavení', 'Nejkratší čas příchodu vody ze všech scénářů'],
+];
+/** Průběh hloubky a rychlosti v připnutém bodě. */
+function ProbeSeries() {
+  const ps = useApp((s) => s.probeSeries);
+  const nProbes = useApp((s) => s.nProbes);
+  if (!nProbes) return <p className="hint">Průběh v čase: zapněte „Připínat body“ (📍 v mapě) a klikněte na místo pod hrází.</p>;
+  if (!ps) return null;
+  const sel = ps.n > 1 && (
+    <Choice value={ps.k} onChange={engine.selectProbeSeries} label="Bod" options={Array.from({ length: ps.n }, (_, k) => [k, `bod ${k + 1}`])} />
+  );
+  if (ps.outside) return <>{sel}<p className="hint">Bod {ps.k + 1} leží mimo oblast 2D modelu.</p></>;
+  const d = ps.d, hz = d.hazard ? HAZARD_CLASSES[d.hazard - 1] : null;
+  return (
+    <div className="probe-series">
+      <h3>Průběh v bodě {ps.k + 1}</h3>
+      {sel}
+      {ps.reservoir ? <p className="hint">Bod leží v nádrži – graf ukazuje pokles hladiny.</p> : d.arrival == null ? <p className="hint">Voda sem během simulace nedorazila (hloubka nepřesáhla 10 cm).</p> : (
+        <Stats rows={[
+          ['První zaplavení', fmtDur(d.arrival) + (d.range?.arrival ? ` (scénáře ${fmtDur(d.range.arrival[0])} – ${fmtDur(d.range.arrival[1])}${d.range.missing ? ', v některém nedorazí' : ''})` : '')],
+          ['Kulminace (nejvyšší stav)', `${fmtDur(d.tPeak)} · ${fmt(d.peak, 2)} m${ps.z != null ? ` (${fmt(ps.z + d.peak, 2)} m n. m.)` : ''}`],
+          ...(d.range ? [['Max. hloubka ve scénářích', `${fmt(d.range.peak[0], 2)} – ${fmt(d.range.peak[1], 2)} m`]] : []),
+          ['Pokles pod 10 cm', d.stillWet ? 'během simulace nenastal' : fmtDur(d.end)],
+          ['Doba zaplavení', fmtDur(d.duration)],
+          ['Max. rychlost', `${fmt(d.vmax, 1)} m/s`],
+          ...(hz ? [['Ohrožení', `${hz.k} – ${hz.text}`]] : []),
+        ]} />
+      )}
+      <Chart deps={[ps]} draw={(el) => lineChart(el, {
+        x: ps.t.map((t) => t / 3600), xLabel: 'čas [h]', height: 170,
+        series: [
+          { y: ps.h, color: '#1f63c6', label: 'hloubka [m]' },
+          { y: ps.v, color: '#d7301f', label: 'rychlost [m/s]', axis: 'right' },
+        ],
+        marker: d.tPeak != null ? d.tPeak / 3600 : null,
+      })} />
+    </div>
+  );
+}
 export function BreakPanel() {
   const st = useApp((s) => s.breakState);
   const info = useApp((s) => s.breakInfo);
@@ -393,6 +512,7 @@ export function BreakPanel() {
   const outflow = useApp((s) => s.outflow);
   const view = useApp((s) => s.params.view);
   const imp = useApp((s) => s.breakImpacts);
+  const ensReady = useApp((s) => (s.ensemble?.results?.length ?? 0) > 1);
   const running = st === 'running';
   const has = st === 'paused' || st === 'done';
   return (
@@ -427,9 +547,12 @@ export function BreakPanel() {
       )}
       {has && (
         <div className="seg" role="radiogroup" aria-label="Zobrazení výsledku">
-          {VIEWS.map(([k, t]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => engine.setView(k)}>{t}</button>)}
+          {[...VIEWS, ...(ensReady ? UNC_VIEWS : [])].map(([k, t, tip]) => <button key={k} className={view === k ? 'on' : ''} title={tip} onClick={() => engine.setView(k)}>{t}</button>)}
         </div>
       )}
+      {(has || running) && <Field k="showVel" type="checkbox" label="Zobrazit rychlost proudění (šipky)" onChange={engine.setShowVel} help="Při přehrávání v daném čase, u map obálek směr v okamžiku největší rychlosti" />}
+      {(has || running) && <ProbeSeries />}
+      <Uncertainty />
       {outflow && <Drawdown outflow={outflow} />}
       <BreakObjects />
       {has && imp && <Impacts v={imp} label="Zasažené budovy a obce (RÚIAN)" onRun={engine.breakImpacts} />}

@@ -45,6 +45,14 @@ export class InertialSolver {
     this.arrival = new Float32Array(N).fill(NaN); // čas příchodu vody > arrivalDepth
     this.arrivalDepth = o.arrivalDepth ?? 0.1;
     this.initialWet = new Uint8Array(N);
+    // obálky pro mapu ohrožení a dynamiku vlny (jen buňky mimo počáteční vodu)
+    this.vmax = new Float32Array(N);   // max. rychlost [m/s]
+    this.vxAtMax = new Float32Array(N); this.vyAtMax = new Float32Array(N); // směr při max. rychlosti
+    this.hvmax = new Float32Array(N);  // max. součin h·v [m²/s]
+    this.tPeak = new Float32Array(N).fill(NaN); // čas max. hloubky (kulminace) [s]
+    this.wetTime = new Float32Array(N); // doba zaplavení nad arrivalDepth [s]
+    this.vDepth = o.vDepth ?? 0.05;     // pod touto hloubkou se rychlost nehodnotí (tenký film)
+    this.vCap = o.vCap ?? 20;           // horní mez rychlosti (numerické špičky na čele vlny)
     this.outflowVolume = 0; this.massError = 0;
     this.breaches = []; this.sources = [];
     let hm = 0;
@@ -78,6 +86,25 @@ export class InertialSolver {
 
   /** Bodový přítok: Q(t) [m³/s]. */
   addSource(cell, Qfn) { this.sources.push({ cell, Q: Qfn }); this._bbox(); }
+
+  /**
+   * Rychlost ve středech buněk (x k východu, y k severu) [m/s] – pro snímky a šipky proudění.
+   * @returns {{u: Float32Array, v: Float32Array}}
+   */
+  velocity() {
+    const { W, H, h, qx, qy } = this;
+    const u = new Float32Array(W * H), v = new Float32Array(W * H);
+    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+      const i = r * W + c, hn = h[i];
+      if (hn <= this.vDepth) continue;
+      const fx = r * (W + 1) + c, fy = r * W + c;
+      let a = 0.5 * (qx[fx] + qx[fx + 1]) / hn, b = -0.5 * (qy[fy] + qy[fy + W]) / hn;
+      const sp = Math.hypot(a, b);
+      if (sp > this.vCap) { a *= this.vCap / sp; b *= this.vCap / sp; }
+      u[i] = a; v[i] = b;
+    }
+    return { u, v };
+  }
 
   totalVolume() {
     let v = 0; for (let i = 0; i < this.h.length; i++) v += this.h[i];
@@ -164,8 +191,20 @@ export class InertialSolver {
         h[i] = hn;
         if (hn > 0) {
           if (hn > hm) hm = hn;
-          if (hn > this.hmax[i]) this.hmax[i] = hn;
-          if (hn > ad && this.arrival[i] !== this.arrival[i] && !this.initialWet[i]) this.arrival[i] = tArr;
+          if (hn > this.hmax[i]) { this.hmax[i] = hn; if (!this.initialWet[i]) this.tPeak[i] = tArr; }
+          if (hn > ad && !this.initialWet[i]) {
+            if (this.arrival[i] !== this.arrival[i]) this.arrival[i] = tArr;
+            this.wetTime[i] += dt;
+          }
+          if (hn > this.vDepth && !this.initialWet[i]) {
+            // rychlost ve středu buňky z průtoků na hranách
+            const ux = 0.5 * (qx[fx] + qx[fx + 1]) / hn, uy = -0.5 * (qy[fy] + qy[fy + W]) / hn; // y kladně k severu
+            let sp = Math.sqrt(ux * ux + uy * uy);
+            if (sp > this.vCap) sp = this.vCap;
+            if (sp > this.vmax[i]) { this.vmax[i] = sp; this.vxAtMax[i] = ux; this.vyAtMax[i] = uy; }
+            const hv = hn * sp;
+            if (hv > this.hvmax[i]) this.hvmax[i] = hv;
+          }
           if (c < nc0) nc0 = c; if (c > nc1) nc1 = c; if (r < nr0) nr0 = r; if (r > nr1) nr1 = r;
         }
       }

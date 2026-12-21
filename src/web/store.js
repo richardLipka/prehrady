@@ -25,7 +25,7 @@ export const DEFAULT_PARAMS = {
   // plnění
   station: 0, area: '', mzp: '', evap: 600,
   // protržení
-  mode: 'overtopping', res2d: 20, km: 12, hours: 4, view: 'hmax',
+  mode: 'overtopping', res2d: 20, km: 12, hours: 4, view: 'hmax', showVel: false,
   // 3D a přehrávač
   v3exag: 2, v3base: 'ZTM', v3water: 'auto', v3rivers: true, speed: 600, loop: false,
 };

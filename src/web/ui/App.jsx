@@ -70,7 +70,7 @@ function Legend() {
   return (
     <div className="map-legend">
       <b>{lg.title}</b>
-      {lg.stops.map(([c, t]) => <div key={t}><i style={{ background: `rgba(${c[0]},${c[1]},${c[2]},${c[3] / 255})` }} />{t}</div>)}
+      {lg.stops.map(([c, t]) => <div key={t}><i style={{ background: typeof c === 'string' ? c : `rgba(${c[0]},${c[1]},${c[2]},${c[3] / 255})` }} />{t}</div>)}
     </div>
   );
 }
@@ -135,6 +135,7 @@ function Panel() {
     if (!hasRes && prevRes.current) setOpen({ 1: true });
     prevRes.current = hasRes;
   }, [hasRes]);
+  useEffect(() => { if (breakSt === 'running') setOpen((o) => ({ ...o, 5: true })); }, [breakSt]);
   const tog = (k) => setOpen((o) => ({ ...o, [k]: !o[k] }));
   const lock = 'Nejprve spočítejte zátopu nebo načtěte existující nádrž (krok 1).';
   return (
@@ -142,6 +143,7 @@ function Panel() {
       <header className="panel-head">
         <h1>Přehrady ČR</h1>
         <p className="sub">Zátopa, plnění a protržení hypotetické i existující hráze</p>
+        <ScenarioBar />
       </header>
       <div className="steps">
         <Section n={1} title={isExisting ? 'Hráz – existující nádrž' : 'Hráz'} open={open[1]} onToggle={() => tog(1)}><DamPanel /></Section>
@@ -154,6 +156,20 @@ function Panel() {
       <Status />
       <Footer />
     </aside>
+  );
+}
+
+/** Scénář: odkaz ke sdílení, uložení a načtení souboru. */
+function ScenarioBar() {
+  const hasDam = useApp((s) => !!s.res);
+  const file = useRef(null);
+  return (
+    <div className="scenario-bar">
+      <button className="ghost" disabled={!hasDam} onClick={engine.copyLink} title="Zkopíruje odkaz s hrází, parametry, hladinou a body – po otevření se scénář sám přepočítá">🔗 Odkaz</button>
+      <button className="ghost" disabled={!hasDam} onClick={engine.exportScenario} title="Uloží scénář do souboru JSON">Uložit scénář</button>
+      <button className="ghost" onClick={() => file.current.click()} title="Načte scénář ze souboru JSON">Načíst…</button>
+      <input ref={file} type="file" accept=".json,application/json" hidden onChange={(e) => { const f = e.target.files[0]; if (f) engine.importScenario(f); e.target.value = ''; }} />
+    </div>
   );
 }
 

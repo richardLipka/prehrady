@@ -78,6 +78,20 @@ hydrologická analogie):
 × průměrná obsazenost bytu (parametr, výchozí 2,3). Alternativně podíl budov v části obce
 × `poc_obyv` z ZABAGED.
 
+**Budova v zátopě:** voda zasáhne kteroukoli buňku půdorysu (u malých budov těžiště nebo první
+vrchol); hloubka a čas prvního zaplavení jsou maximum, resp. minimum přes tyto buňky.
+
+**Stahování budov (implementace).** Služba RÚIAN vrací nejvýš 2 000 prvků na stránku. Jediný
+dotaz na obálku zátopy by u údolí s městem znamenal desítky tisíc budov, většinou mimo vodu
+(nádrž na Berounce pod Berounem: obálka 33 × 17 km, 33 968 budov, 17 stránek za sebou).
+Proto se stahují jen **dlaždice 1 × 1 km, ve kterých je aspoň jedna zaplavená buňka**
+(126 dlaždic, 8 526 zasažených budov za 6 s), nejvýš 4 souběžně, s odstraněním duplicit podle
+kódu stavebního objektu. Každá stránka má **časový limit 30 s** a tři opakování s prodlevou;
+nedostupné dlaždice se ohlásí a výsledek se zobrazí bez nich. Stažené dlaždice zůstávají
+v paměti (jiná hladina = jen přepočet), nová hráz rozpracované dotazy zruší. Při protržení se
+dlaždice dotahují průběžně podle rozlivu vlny (každá jen jednou), geometrie obce se stahuje
+jen jednou pro celou simulaci. Tisíce budov se kreslí na canvas (ne jako SVG prvky).
+
 ## 4. Algoritmy
 
 ### 4.1 Zátopa za hrází, čára zatopených ploch a objemů (H–A–V)

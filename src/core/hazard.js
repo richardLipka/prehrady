@@ -9,6 +9,7 @@
 // Obálky v čase: max(h·v) a max(h) nevznikají nutně současně, třída z obálek je proto
 // konzervativní (horní odhad), jak se u map ohrožení z výsledků modelů běžně postupuje.
 
+import { t as tr, locale } from './i18n.js';
 /** Mezní hodnoty tříd H1–H5 (H6 je vše nad H5): [D·V m²/s, D m, V m/s]. */
 export const AIDR_LIMITS = [
   [0.3, 0.3, 2.0],
@@ -19,12 +20,12 @@ export const AIDR_LIMITS = [
 ];
 
 export const HAZARD_CLASSES = [
-  { k: 'H1', color: '#9ecae1', text: 'obecně bezpečné pro vozidla, osoby i budovy' },
-  { k: 'H2', color: '#fee391', text: 'nebezpečné pro malá vozidla' },
-  { k: 'H3', color: '#fdae61', text: 'nebezpečné pro vozidla, děti a seniory' },
-  { k: 'H4', color: '#f46d43', text: 'nebezpečné pro vozidla a osoby' },
-  { k: 'H5', color: '#d73027', text: 'nebezpečné pro osoby; budovy mohou být poškozeny' },
-  { k: 'H6', color: '#67001f', text: 'nebezpečné pro osoby; hrozí zřícení budov' },
+  { k: 'H1', color: '#9ecae1', text: () => tr('obecně bezpečné pro vozidla, osoby i budovy', 'generally safe for vehicles, people and buildings') },
+  { k: 'H2', color: '#fee391', text: () => tr('nebezpečné pro malá vozidla', 'unsafe for small vehicles') },
+  { k: 'H3', color: '#fdae61', text: () => tr('nebezpečné pro vozidla, děti a seniory', 'unsafe for vehicles, children and the elderly') },
+  { k: 'H4', color: '#f46d43', text: () => tr('nebezpečné pro vozidla a osoby', 'unsafe for vehicles and people') },
+  { k: 'H5', color: '#d73027', text: () => tr('nebezpečné pro osoby; budovy mohou být poškozeny', 'unsafe for people; buildings may be damaged') },
+  { k: 'H6', color: '#67001f', text: () => tr('nebezpečné pro osoby; hrozí zřícení budov', 'unsafe for people; buildings may collapse') },
 ];
 
 /**

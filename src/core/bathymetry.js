@@ -1,4 +1,5 @@
 import { MinHeap } from './heap.js';
+import { t as tr, locale } from './i18n.js';
 
 // Syntetická batymetrie existující nádrže.
 //
@@ -207,13 +208,13 @@ export function fitBathymetry(f, o) {
   };
   if (Dd > 0) {
     const vLo = V(Dd, B1), vHi = V(Dd, B0);
-    if (o.target > vHi) { b = B0; Dd = bisect(Dd, Dd * 4, (x) => V(x, b), true); note = 'objem větší, než dovoluje výška hráze – zvětšena hloubka'; }
-    else if (o.target < vLo) { b = B1; Dd = bisect(0.5, Dd, (x) => V(x, b), true); note = 'objem menší, než odpovídá výšce hráze – zmenšena hloubka'; }
+    if (o.target > vHi) { b = B0; Dd = bisect(Dd, Dd * 4, (x) => V(x, b), true); note = tr('objem větší, než dovoluje výška hráze – zvětšena hloubka', 'volume larger than the dam height allows – depth increased'); }
+    else if (o.target < vLo) { b = B1; Dd = bisect(0.5, Dd, (x) => V(x, b), true); note = tr('objem menší, než odpovídá výšce hráze – zmenšena hloubka', 'volume smaller than the dam height implies – depth reduced'); }
     else b = bisect(B0, B1, (x) => V(Dd, x), false);
   } else {
     b = 0.8;
     Dd = bisect(0.5, 300, (x) => V(x, b), true);
-    note = 'výška hráze neznámá – hloubka u hráze dopočtena z objemu';
+    note = tr('výška hráze neznámá – hloubka u hráze dopočtena z objemu', 'dam height unknown – depth at the dam derived from the volume');
   }
   depthField(f, Dd, a, b, d);
   return { depth: d, Dd, a, b, volume: o.volume(d), note };

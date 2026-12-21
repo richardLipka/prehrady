@@ -6,7 +6,8 @@
 // druhem (škola, hasičská zbrojnice, zdravotnické zařízení…) se přiřadí k budově RÚIAN, ve které
 // leží jejich těžiště; samostatně se sledují jen ty, pro které budova RÚIAN chybí.
 import { fillPolygon } from './rasterize.js';
-import { ZPUSOB_VYUZITI, OBYTNE } from './impacts.js';
+import { useName, OBYTNE } from './impacts.js';
+import { t as tr } from './i18n.js';
 
 const polysOf = (g) => (!g ? [] : g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : []);
 
@@ -77,7 +78,7 @@ export function addFeatures(T, { bud, obce, zab }) {
     if (!cells.length) continue;
     const it = {
       id, src: 'RÚIAN', polys, cells, x, y,
-      use: p.zpusobvyuzitikod ?? null, useName: ZPUSOB_VYUZITI[p.zpusobvyuzitikod] ?? 'budova',
+      use: p.zpusobvyuzitikod ?? null, useName: useName(p.zpusobvyuzitikod) ?? tr('budova', 'building'),
       cp: p.cisladomovni ?? null, byty: p.pocetbytu ?? null, obytna: OBYTNE.has(p.zpusobvyuzitikod),
       kind: null, name: null, obec: null, feature: f, vyznamna: VYZNAMNE_RUIAN.has(p.zpusobvyuzitikod),
     };
@@ -101,7 +102,7 @@ export function addFeatures(T, { bud, obce, zab }) {
     if (host) { host.kind = p.druhbud ?? null; host.name = p.jmeno ?? null; host.vyznamna ||= VYZNAMNE.test(p.druhbud ?? ''); continue; }
     const cells = cellsOf(polys);
     if (!cells.length) continue;
-    T.items.push({ id, src: 'ZABAGED', polys, cells, x, y, use: null, useName: p.druhbud ?? 'budova', kind: p.druhbud ?? null, name: p.jmeno ?? null, obec: null, obytna: false, vyznamna: VYZNAMNE.test(p.druhbud ?? ''), feature: f });
+    T.items.push({ id, src: 'ZABAGED', polys, cells, x, y, use: null, useName: p.druhbud ?? tr('budova', 'building'), kind: p.druhbud ?? null, name: p.jmeno ?? null, obec: null, obytna: false, vyznamna: VYZNAMNE.test(p.druhbud ?? ''), feature: f });
   }
   // obec podle těžiště (i u dřívějších objektů – obec mohla přibýt s novou dlaždicí)
   const obecPolys = T.obce.features.map((f) => ({ nazev: f.properties?.nazev, polys: polysOf(f.geometry) }));

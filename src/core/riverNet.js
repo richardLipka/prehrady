@@ -6,6 +6,7 @@
 //   tok[i]   index toku (CEVT) – jméno a recipient v toky.json,
 //   len[i]   délka [m], area[i] vlastní plocha povodí úseku [km²], mx/my střed (EPSG:5514).
 
+import { t as tr, locale } from './i18n.js';
 /** Rozbalí binární sit.bin a doplní odvozená pole (upArea, strahler, obrácené sousedství). */
 export function decodeNet(buf, toky) {
   const dv = new DataView(buf);
@@ -175,7 +176,7 @@ export function tributarySummary(net, dam, upstream = upstreamOf(net, dam)) {
     const t = net.tok[i];
     let e = toks.get(t);
     if (!e) {
-      e = { tok: t, name: net.tokName[t] || '(bezejmenný tok)', named: !!net.tokName[t], length: 0, segs: 0, mouth: -1, area: 0, maxOrder: 0, into: -1, children: [] };
+      e = { tok: t, name: net.tokName[t] || tr('(bezejmenný tok)', '(unnamed stream)'), named: !!net.tokName[t], length: 0, segs: 0, mouth: -1, area: 0, maxOrder: 0, into: -1, children: [] };
       toks.set(t, e);
     }
     e.length += net.len[i]; e.segs++;

@@ -6,6 +6,7 @@ import { InertialSolver } from './inertial.js';
 import { rasterizePolyline, samplePolyline } from './rasterize.js';
 import { froehlich2008, peakOutflowEstimates } from './breach.js';
 import { atLevel } from './reservoir.js';
+import { t as tr, locale } from './i18n.js';
 
 /**
  * @param {import('../data/demProvider.js').DemProvider} dem
@@ -35,7 +36,7 @@ export async function setupDamBreak(dem, reservoir, o) {
   }
   const bbox = [Math.min(bx0, fx - R) - 100, Math.min(by0, fy - R) - 100, Math.max(bx1, fx + R) + 100, Math.max(by1, fy + R) + 100];
   while (((bbox[2] - bbox[0]) / res) * ((bbox[3] - bbox[1]) / res) > (o.maxCells ?? 6e6)) res *= 2;
-  o.onStatus?.(`DMR pro 2D model: ${res} m, ${((bbox[2] - bbox[0]) / 1000).toFixed(1)} × ${((bbox[3] - bbox[1]) / 1000).toFixed(1)} km`);
+  o.onStatus?.(`${tr('DMR pro 2D model', 'DEM for the 2D model')}: ${res} m, ${((bbox[2] - bbox[0]) / 1000).toFixed(1)} × ${((bbox[3] - bbox[1]) / 1000).toFixed(1)} km`);
   const grid = await dem.getGrid(bbox, res, (d, t) => o.onStatus?.(`stahuji DMR ${d}/${t}`));
   const z = grid.data;
   const N = grid.width * grid.height;

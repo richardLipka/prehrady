@@ -67,12 +67,16 @@ prehrady/
 │  │  ├─ shoreline.js         zpřesnění okraje zátopy na DMR 5G 2 m, břehová čára (marching squares)
 │  │  ├─ bathymetry.js        syntetické dno nádrže (vzdálenosti, kalibrace na objem)
 │  │  ├─ existingDam.js       existující nádrž: hráz a hladina ze ZABAGED, dno, zátopa
+│  │  ├─ a05.js               výklad objemů prostorů DIBAVOD A05 (fyzikální kontrola)
+│  │  ├─ waterLevel.js        zarovnání hladiny v DMR (bloky jiné hladiny, obnažené dno)
+│  │  ├─ buildingTracker.js   průběžně sledované budovy a objekty při protržení
+│  │  ├─ i18n.js              jazyk rozhraní: t('česky', 'English'), čísla podle jazyka
 │  │  └─ damFromWater.js      osa hráze rybníka z vodní plochy a DMR (když v ZABAGED chybí)
 │  ├─ data/
 │  │  ├─ demProvider.js       dlaždicový DMR z ČÚZK ImageServeru, opakování stahování
 │  │  ├─ staticVector.js      předpřipravené vektory ZABAGED nádrží, záloha na živý dotaz
 │  │  ├─ tileCache.js         komprimovaná mezipaměť dlaždic DMR (Cache API, strop, LRU)
-│  │  ├─ cuzkVector.js        RÚIAN/ZABAGED dotazy podle obálky
+│  │  ├─ cuzkVector.js        RÚIAN/ZABAGED dotazy podle obálky (stránkování, časový limit, zrušení)
 │  │  ├─ hydro.js             povodí, stanice, denní průtoky (předpřipravená data)
 │  │  └─ riverData.js         načítání sítě toků DIBAVOD (topologie + dlaždice geometrie)
 │  └─ web/
@@ -95,6 +99,7 @@ prehrady/
 │  ├─ analyze.mjs             analýza lokality z příkazové řádky (stejné jádro)
 │  ├─ validate-reservoirs.mjs validace zátopy na existujících nádržích (DIBAVOD A05)
 │  ├─ existing-dams.mjs     validace syntetického dna existujících nádrží
+│  ├─ batch-reservoirs.mjs  dávkové zpracování všech nádrží → public/data/nadrze-tvar.json
 │  └─ nodeFetch.mjs           diskově cachovaný fetch pro Node
 ├─ test/                      node:test – analytické údolí, zachování hmoty, průlom, plnění
 └─ docs/                      rešerše, architektura
@@ -146,6 +151,24 @@ parametry; komponenty se přihlašují selektory přes `useSyncExternalStore` a 
 
 Postup je rozdělen do pěti kroků (hráz → nádrž → dopady → přítok a plnění → protržení);
 kroky 2–5 jsou zamčené, dokud není spočtená zátopa, po výpočtu se panel sám přepne na nádrž.
+
+### Jazyk (čeština / angličtina)
+
+Texty se píší přímo v kódu jako dvojice `t('česky', 'English')` (`src/core/i18n.js`) – žádné
+klíče, které by se mohly rozejít s překladem; chybí-li anglická varianta, zobrazí se česká.
+Výchozí jazyk určí `?lang=cs|en` v adrese, uložená volba (`localStorage`) a jinak jazyk
+prohlížeče (cs/sk → čeština). Přepínač CZ/EN v záhlaví volá `engine.setLang`:
+
+- nastaví jazyk v `i18n.js` i ve store (`lang`) – React překreslí celé rozhraní, grafy mají
+  jazyk v závislostech, čísla se formátují podle jazyka (`fmt` → `toLocaleString`);
+- přestaví přepínač mapových vrstev a legendu, obnoví sondu a seznam objektů;
+- Web Worker má vlastní instanci modulu: engine přikládá `lang` ke každé zprávě, takže
+  stavová hlášení a varování z jádra (profil hráze, existující nádrže, A05) přicházejí
+  v aktuálním jazyce. Varování vzniklá před přepnutím zůstanou v původním jazyce do dalšího
+  výpočtu.
+
+Data (názvy obcí, toků, druhy budov ZABAGED, typ hráze z A05) se nepřekládají. Číselník
+využití stavebních objektů RÚIAN má anglické názvy (`useName` v `impacts.js`).
 
 ## Strana nádrže
 

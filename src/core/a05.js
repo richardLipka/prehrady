@@ -12,6 +12,7 @@
 // Body, které s ostatními nesouhlasí ani v nejlepším výkladu, jsou označeny jako
 // nespolehlivé – nepoužijí se ke kalibraci dna ani k hodnocení modelu.
 
+import { t as tr, locale } from './i18n.js';
 const pos = (v) => v != null && v > 0;
 
 /** Kontrolní body A05 (úroveň, objem m³, plocha m²) podle výkladu. */
@@ -97,11 +98,11 @@ export function interpretA05(n) {
     if (a && b && b < a * 0.97) { P[i - 1].areaOk = false; P[i].areaOk = false; }
   }
   const notes = [];
-  const name = { stal: 'stálé nadržení', zas: 'zásobní prostor', ovl: 'ovladatelná retence' };
-  if (best.hyp === 'cum') notes.push('objem zásobního prostoru v A05 je celkový objem při jeho kótě (ne přírůstek nad stálým nadržením)');
-  if (best.hyp === 'celk=zas') notes.push('celkový objem v A05 patří ke kótě zásobního prostoru (= stálé + zásobní), objem retence chybí');
-  for (const p of P) if (p.volume != null && !p.volumeOk) notes.push(`objem ${name[p.key]} v A05 je fyzikálně v rozporu s ostatními kótami a plochami`);
-  for (const p of P) if (p.area != null && !p.areaOk) notes.push(`plocha ${name[p.key]} v A05 je v rozporu s plochami při ostatních kótách`);
+  const name = { stal: tr('stálé nadržení', 'dead storage'), zas: tr('zásobní prostor', 'conservation pool'), ovl: tr('ovladatelná retence', 'flood-control pool') };
+  if (best.hyp === 'cum') notes.push(tr('objem zásobního prostoru v A05 je celkový objem při jeho kótě (ne přírůstek nad stálým nadržením)', 'the A05 conservation-pool volume is the total volume at its level (not the increment above dead storage)'));
+  if (best.hyp === 'celk=zas') notes.push(tr('celkový objem v A05 patří ke kótě zásobního prostoru (= stálé + zásobní), objem retence chybí', 'the A05 total volume belongs to the conservation-pool level (= dead + conservation), the flood-control volume is missing'));
+  for (const p of P) if (p.volume != null && !p.volumeOk) notes.push(tr(`objem ${name[p.key]} v A05 je fyzikálně v rozporu s ostatními kótami a plochami`, `the A05 volume of the ${name[p.key]} physically contradicts the other levels and areas`));
+  for (const p of P) if (p.area != null && !p.areaOk) notes.push(tr(`plocha ${name[p.key]} v A05 je v rozporu s plochami při ostatních kótách`, `the A05 area of the ${name[p.key]} contradicts the areas at the other levels`));
   return { hyp: best.hyp, points: P, notes, penalty: best.penalty, areaPenalty: areaPenalty(P) };
 }
 
@@ -115,9 +116,9 @@ export function a05Reference(n, zs = null, polyArea = null) {
   const I = interpretA05(n);
   const V = I.points.filter((p) => p.volumeOk);
   if (!V.length) return { ...I, ref: null, second: null };
-  const what = { stal: 'stálé nadržení', zas: 'stálé nadržení + zásobní prostor', ovl: 'celkový objem' };
+  const what = { stal: tr('stálé nadržení', 'dead storage'), zas: tr('stálé nadržení + zásobní prostor', 'dead storage + conservation pool'), ovl: tr('celkový objem', 'total volume') };
   const conflict = I.hyp !== 'inc' || I.points.some((p) => p.volume != null && !p.volumeOk);
-  const suffix = conflict ? ' (údaje A05 o prostorech si odporují – použit fyzikálně konzistentní výklad)' : '';
+  const suffix = conflict ? tr(' (údaje A05 o prostorech si odporují – použit fyzikálně konzistentní výklad)', ' (the A05 pool data contradict each other – a physically consistent interpretation is used)') : '';
   let ref = V.find((p) => p.key === 'zas') ?? V.find((p) => p.key === 'ovl') ?? V[0];
   // celkový objem při téže kótě má přednost (údaj uváděný nejčastěji a nejspolehlivěji)
   const same = V.find((p) => p.key === 'ovl' && Math.abs(p.level - ref.level) < 0.05);
@@ -126,12 +127,12 @@ export function a05Reference(n, zs = null, polyArea = null) {
     // kóta vysoko nad hladinou v DMR, k níž objem patřit nemůže – nádrž snímkována při
     // nízké hladině: použije se nejvyšší spolehlivý bod do 0,3 m nad hladinou v DMR
     const low = V.filter((p) => p.level <= zs + 0.3).pop();
-    if (low) ref = { ...low, note: `kóta ${ref.level} m n. m. je vysoko nad hladinou v DMR – kalibrace na ${what[low.key]}` };
+    if (low) ref = { ...low, note: tr(`kóta ${ref.level} m n. m. je vysoko nad hladinou v DMR – kalibrace na ${what[low.key]}`, `level ${ref.level} m a.s.l. is far above the DEM water level – calibrated to ${what[low.key]}`) };
   }
   const second = V.filter((p) => p.level < ref.level - 0.3).pop() ?? null;
   return {
     ...I,
-    ref: { level: ref.level, volume: ref.volume, what: (ref.key === 'zas' && I.hyp === 'cum' ? 'objem při kótě zásobního prostoru' : what[ref.key]) + suffix, key: ref.key, note: ref.note },
+    ref: { level: ref.level, volume: ref.volume, what: (ref.key === 'zas' && I.hyp === 'cum' ? tr('objem při kótě zásobního prostoru', 'volume at the conservation-pool level') : what[ref.key]) + suffix, key: ref.key, note: ref.note },
     second: second && { level: second.level, volume: second.volume, key: second.key },
   };
 }

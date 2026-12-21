@@ -2,6 +2,7 @@
 // Linie se navzorkují po polovině buňky 2D sítě; úsek je nesjízdný, když hloubka překročí
 // CUT_DEPTH (0,3 m – mez bezpečnosti pro vozidla, třída H1 podle AIDR 7-3). Pro každou linii
 // se sleduje čas prvního přerušení, max. hloubka a délka zaplaveného úseku.
+import { t as tr, locale } from './i18n.js';
 export const CUT_DEPTH = 0.3;
 
 const linesOf = (g) => (!g ? [] : g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : []);
@@ -39,7 +40,7 @@ export function addLines(T, fc, kind, exclude = null) {
       if (!cells.some((i) => i >= 0)) continue;
       const name = kind === 'silnice'
         ? (p.silnice ? `silnice ${p.silnice}` : p.typsil_p ?? 'silnice')
-        : (p.jmeno ? `železnice ${p.jmeno}` : 'železniční trať');
+        : (p.jmeno ? `${tr('železnice', 'railway')} ${p.jmeno}` : tr('železniční trať', 'railway line'));
       T.items.push({ id, kind, name, typ: p.typsil_p ?? null, cells: Int32Array.from(cells), pts, seg: step, line: ln });
       added++;
     }

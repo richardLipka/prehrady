@@ -3,6 +3,7 @@
 // zhrubne rozlišení (2 → 5 → 10 → 20 m). Do paměti se tak nikdy nenačítá celá ČR.
 
 import { computeReservoir } from './reservoir.js';
+import { t as tr, locale } from './i18n.js';
 
 /**
  * @param {import('../data/demProvider.js').DemProvider} dem
@@ -35,9 +36,9 @@ export async function computeReservoirAuto(dem, damLine, opt = {}) {
       log.push(`oblast ${(cells / 1e6).toFixed(1)} M buněk > limit, rozlišení → ${res} m`);
       continue;
     }
-    opt.onStatus?.(`DMR ${res} m, oblast ${((bbox[2] - bbox[0]) / 1000).toFixed(1)} × ${((bbox[3] - bbox[1]) / 1000).toFixed(1)} km`);
+    opt.onStatus?.(`DMR ${res} m, ${tr('oblast', 'area')} ${((bbox[2] - bbox[0]) / 1000).toFixed(1)} × ${((bbox[3] - bbox[1]) / 1000).toFixed(1)} km`);
     const grid = await dem.getGrid(bbox, res, (d, t) => opt.onStatus?.(`stahuji DMR ${d}/${t}`));
-    opt.onStatus?.('počítám zátopu…');
+    opt.onStatus?.(tr('počítám zátopu…', 'computing the flood…'));
     const r = computeReservoir(grid, damLine, opt);
     const e = r.edge.sides;
     // které okraje zátopa dosáhla pod maximální hladinou?
@@ -59,5 +60,5 @@ export async function computeReservoirAuto(dem, damLine, opt = {}) {
       return r;
     }
   }
-  throw new Error('Nádrž je příliš velká pro zvolený paměťový limit.');
+  throw new Error(tr('Nádrž je příliš velká pro zvolený paměťový limit.', 'The reservoir is too large for the chosen memory limit.'));
 }

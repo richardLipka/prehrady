@@ -2,17 +2,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp, setParam } from '../store.js';
 import { fmt, fmtDur } from '../engine.js';
+import { t as tr } from '../../core/i18n.js';
 
 /** Hostitel pro imperativní SVG graf z charts.js; překreslí se při změně deps i šířky. */
 export function Chart({ draw, deps, className = 'chart-host' }) {
   const ref = useRef(null);
   const [w, setW] = useState(0);
+  const lang = useApp((s) => s.lang); // popisky os a legendy v jazyce rozhraní
   useEffect(() => {
     const ro = new ResizeObserver(([e]) => setW(Math.round(e.contentRect.width)));
     ro.observe(ref.current);
     return () => ro.disconnect();
   }, []);
-  useEffect(() => { if (ref.current && w) draw(ref.current); }, [...deps, w]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (ref.current && w) draw(ref.current); }, [...deps, w, lang]); // eslint-disable-line react-hooks/exhaustive-deps
   return <div ref={ref} className={className} />;
 }
 
@@ -104,26 +106,26 @@ export function Impacts({ v, label, onRun }) {
   if (!v) return <button onClick={onRun}>{label}</button>;
   if (v.loading) {
     const p = v.progress;
-    return <p className="hint"><Spinner /> Načítám budovy z RÚIAN{p?.total ? ` – dlaždice ${p.done} / ${p.total} (1 × 1 km), ${fmt(p.n)} budov` : '…'}</p>;
+    return <p className="hint"><Spinner /> {tr('Načítám budovy z RÚIAN', 'Loading buildings from RÚIAN')}{p?.total ? tr(` – dlaždice ${p.done} / ${p.total} (1 × 1 km), ${fmt(p.n)} budov`, ` – tile ${p.done} / ${p.total} (1 × 1 km), ${fmt(p.n)} buildings`) : '…'}</p>;
   }
-  if (v.error) return <><Warn level="error">{v.error}</Warn><button onClick={onRun}>Zkusit znovu</button></>;
+  if (v.error) return <><Warn level="error">{v.error}</Warn><button onClick={onRun}>{tr('Zkusit znovu', 'Try again')}</button></>;
   const d = v.data;
   return (
     <div className="impacts">
       <Stats rows={[
-        ['Zasažené budovy (RÚIAN)', fmt(d.buildings)],
-        ['Byty v obytných budovách', fmt(d.dwellings)],
-        ['Odhad obyvatel (2,3 os./byt)', fmt(d.people)],
-        ['Hloubka < 0,5 / 0,5–1,5 / 1,5–3 / > 3 m', d.byDepth.join(' / ')],
+        [tr('Zasažené budovy (RÚIAN)', 'Affected buildings (RÚIAN)'), fmt(d.buildings)],
+        [tr('Byty v obytných budovách', 'Dwellings in residential buildings'), fmt(d.dwellings)],
+        [tr('Odhad obyvatel (2,3 os./byt)', 'Estimated residents (2.3 per dwelling)'), fmt(d.people)],
+        [tr('Hloubka < 0,5 / 0,5–1,5 / 1,5–3 / > 3 m', 'Depth < 0.5 / 0.5–1.5 / 1.5–3 / > 3 m'), d.byDepth.join(' / ')],
         ...(d.first ? [
-          ['První zaplavená budova', d.first.t != null ? `za ${fmtDur(d.first.t)}` : '–'],
-          ['Budov zaplaveno do 15 / 30 / 60 min', d.first.within.map(([, n]) => fmt(n)).join(' / ')],
+          [tr('První zaplavená budova', 'First flooded building'), d.first.t != null ? `${tr('za', 'after')} ${fmtDur(d.first.t)}` : '–'],
+          [tr('Budov zaplaveno do 15 / 30 / 60 min', 'Buildings flooded within 15 / 30 / 60 min'), d.first.within.map(([, n]) => fmt(n)).join(' / ')],
         ] : []),
       ]} />
-      {d.failedTiles > 0 && <Warn>Budovy pro {d.failedTiles} z {d.tiles} dlaždic se nepodařilo stáhnout (ČÚZK neodpověděl) – počty jsou nižší. <button className="ghost" onClick={onRun}>Zkusit znovu</button></Warn>}
-      {d.uses.length > 0 && <><h3>Podle využití</h3><ul className="list">{d.uses.map(([k, n]) => <li key={k}>{n} × {k}</li>)}</ul></>}
-      {d.areas.length > 0 && <><h3>Zatopená plocha v obcích</h3><ul className="list">{d.areas.map(([k, a, t]) => <li key={k}>{k}: {fmt(a / 1e4, 1)} ha{t != null ? <span className="muted"> · zaplavení za {fmtDur(t)}</span> : ''}</li>)}</ul></>}
-      <p className="hint">Budovy jsou v mapě zvýrazněny červeně (najetím zobrazíte detail).</p>
+      {d.failedTiles > 0 && <Warn>{tr(`Budovy pro ${d.failedTiles} z ${d.tiles} dlaždic se nepodařilo stáhnout (ČÚZK neodpověděl) – počty jsou nižší.`, `Buildings for ${d.failedTiles} of ${d.tiles} tiles could not be downloaded (ČÚZK did not respond) – the counts are lower.`)} <button className="ghost" onClick={onRun}>{tr('Zkusit znovu', 'Try again')}</button></Warn>}
+      {d.uses.length > 0 && <><h3>{tr('Podle využití', 'By use')}</h3><ul className="list">{d.uses.map(([k, n]) => <li key={k}>{n} × {k}</li>)}</ul></>}
+      {d.areas.length > 0 && <><h3>{tr('Zatopená plocha v obcích', 'Flooded area by municipality')}</h3><ul className="list">{d.areas.map(([k, a, t]) => <li key={k}>{k}: {fmt(a / 1e4, 1)} ha{t != null ? <span className="muted"> · {tr('zaplavení za', 'flooded after')} {fmtDur(t)}</span> : ''}</li>)}</ul></>}
+      <p className="hint">{tr('Budovy jsou v mapě zvýrazněny červeně (najetím zobrazíte detail).', 'Buildings are highlighted in red on the map (hover for details).')}</p>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { setupDamBreak } from '../core/damBreak.js';
 import { levelForVolume } from '../core/reservoir.js';
 import { prepareExistingDam } from '../core/existingDam.js';
 import { vectorProvider, loadDamData } from '../data/staticVector.js';
+import { setLangCore, t as tr } from '../core/i18n.js';
 
 const dem = new DemProvider({ maxTilesInMemory: 64 });
 let lastReservoir = null;
@@ -127,6 +128,7 @@ async function stopSim() {
 
 onmessage = async (e) => {
   const m = e.data;
+  if (m.lang) setLangCore(m.lang); // jazyk hlášení (engine ho přikládá ke každé zprávě)
   if (m.run != null && m.run > run) run = m.run;
   const my = run;
   try {
@@ -155,7 +157,7 @@ onmessage = async (e) => {
       lastReservoir = r;
       postReservoir(r, { existing: r.existing, damLine }, my);
     } else if (m.type === 'dambreak') {
-      if (!lastReservoir) throw new Error('Nejprve spočítejte nádrž.');
+      if (!lastReservoir) throw new Error(tr('Nejprve spočítejte nádrž.', 'Compute the reservoir first.'));
       if (ens) ens.cancel = true;
       await stopSim();
       const sb = await setupDamBreak(dem, lastReservoir, { ...m.opt, onStatus: statusFor(my) });
@@ -181,7 +183,7 @@ onmessage = async (e) => {
         runSim();
       }
     } else if (m.type === 'ensemble') {
-      if (!lastReservoir) throw new Error('Nejprve spočítejte nádrž.');
+      if (!lastReservoir) throw new Error(tr('Nejprve spočítejte nádrž.', 'Compute the reservoir first.'));
       await runEnsemble(m, my);
     } else if (m.type === 'reset') {
       if (ens) ens.cancel = true;

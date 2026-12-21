@@ -1,6 +1,7 @@
 // Dopady zátopy / povodňové vlny: budovy, části obcí (obyvatelé), plocha v obcích.
 // Vstupem jsou GeoJSON vrstvy v EPSG:5514 (src/data/cuzkVector.js) a rastr hloubek.
 import { fillPolygon } from './rasterize.js';
+import { t as tr, locale } from './i18n.js';
 
 const polysOf = (geom) => geom.type === 'Polygon' ? [geom.coordinates] : geom.type === 'MultiPolygon' ? geom.coordinates : [];
 
@@ -90,6 +91,18 @@ export const ZPUSOB_VYUZITI = {
   24: 'protipovodňová hráz', 25: 'hráz umělé nádrže', 26: 'jez', 27: 'stavba k plavebním účelům',
   28: 'vodní elektrárna', 29: 'odkaliště', 30: 'rozestavěné jednotky',
 };
+const ZPUSOB_VYUZITI_EN = {
+  1: 'industrial building', 2: 'farmstead', 3: 'residential building', 4: 'forestry building',
+  5: 'civic amenity building', 6: 'apartment building', 7: 'family house', 8: 'recreational cottage',
+  9: 'assembly building', 10: 'retail building', 11: 'accommodation building',
+  12: 'production and storage building', 13: 'agricultural building', 14: 'office building',
+  15: 'public facility building', 16: 'technical facility', 17: 'transport building', 18: 'garage',
+  19: 'other building', 20: 'multi-purpose building', 21: 'greenhouse', 22: 'dam', 23: 'dam across a stream',
+  24: 'flood levee', 25: 'reservoir dam', 26: 'weir', 27: 'navigation structure',
+  28: 'hydropower plant', 29: 'tailings pond', 30: 'units under construction',
+};
+/** Název způsobu využití v jazyce rozhraní (undefined pro neznámý kód). */
+export const useName = (k) => tr(ZPUSOB_VYUZITI[k], ZPUSOB_VYUZITI_EN[k]);
 export const OBYTNE = new Set([2, 3, 6, 7]);
 
 /**

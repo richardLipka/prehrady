@@ -2,6 +2,24 @@
 // React komponenty z něj čtou přes useApp(selektor). Selektor má vracet primitivní hodnotu
 // nebo referenčně stálý objekt (pole, objekt vytvořený jen při změně).
 import { useSyncExternalStore } from 'react';
+import { setLangCore, t } from '../core/i18n.js';
+
+/** Výchozí jazyk: ?lang= v adrese, uložená volba, jinak podle prohlížeče (cs/sk → čeština). */
+function initialLang() {
+  try {
+    const q = new URLSearchParams(location.search).get('lang');
+    if (q === 'cs' || q === 'en') return q;
+    const s = localStorage.getItem('lang');
+    if (s === 'cs' || s === 'en') return s;
+  } catch { /* bez DOM */ }
+  const nav = (globalThis.navigator?.languages ?? [globalThis.navigator?.language ?? 'cs']).join(',');
+  return /(^|,)(cs|sk)/i.test(nav) ? 'cs' : 'en';
+}
+const LANG0 = initialLang();
+setLangCore(LANG0);
+export const docTitle = () => t('Přehrady ČR – zátopa, plnění a protržení hráze', 'Czech Dams – flooding, filling and failure of dams');
+if (globalThis.document) { document.documentElement.lang = LANG0; document.title = docTitle(); }
+export const readyText = () => t('Připraveno. Nakreslete hráz do mapy, nebo vyberte existující nádrž.', 'Ready. Draw a dam on the map or pick an existing reservoir.');
 
 export function createStore(initial) {
   let state = initial;
@@ -32,7 +50,8 @@ export const DEFAULT_PARAMS = {
 
 export const store = createStore({
   params: { ...DEFAULT_PARAMS },
-  status: { text: 'Připraveno. Nakreslete hráz do mapy, nebo vyberte existující nádrž.', kind: 'info' },
+  lang: LANG0,
+  status: { text: readyText(), kind: 'info' },
   tab: 'new',             // 'new' = navržená hráz, 'existing' = existující nádrž
   drawing: false, nPts: 0,
   profile: null,          // { prof, an, fixed } nebo { error }
@@ -49,7 +68,7 @@ export const store = createStore({
   tribSel: null,
   breakState: 'idle', breakInfo: null, breakT: null, outflow: null,
   legend: null,
-  probeHtml: 'Najeďte kurzorem na nádrž nebo údolí.', probeMode: false, nProbes: 0,
+  probeHtml: t('Najeďte kurzorem na nádrž nebo údolí.', 'Hover over the reservoir or the valley.'), probeMode: false, nProbes: 0,
   v3: { open: false, info: '', probeHtml: '' },
   player: { visible: false, t0: 0, t1: 0, t: 0, playing: false },
   cache: null,

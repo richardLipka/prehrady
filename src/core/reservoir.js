@@ -16,6 +16,7 @@
 
 import { MinHeap } from './heap.js';
 import { rasterizePolyline, samplePolyline, polylineLength } from './rasterize.js';
+import { t as tr, locale } from './i18n.js';
 
 const DAM = 2, SEEN = 1;
 
@@ -129,13 +130,13 @@ export function computeReservoir(grid, damLine, opt = {}) {
 
   // 1) hráz do rastru
   const { cells: damCells, seg } = rasterizePolyline(grid, damLine);
-  if (damCells.length < 2) throw new Error('Hráz leží mimo výpočetní oblast.');
+  if (damCells.length < 2) throw new Error(tr('Hráz leží mimo výpočetní oblast.', 'The dam lies outside the computation area.'));
   let foot = -1, zFoot = Infinity, footSeg = 0;
   damCells.forEach((c, k) => { if (z[c] < zFoot) { zFoot = z[c]; foot = c; footSeg = seg[k]; } });
-  if (!isFinite(zFoot)) throw new Error('Pod hrází nejsou výšková data.');
+  if (!isFinite(zFoot)) throw new Error(tr('Pod hrází nejsou výšková data.', 'There are no elevation data under the dam.'));
   const crestLevel = opt.crestLevel ?? zFoot + (opt.damHeight ?? 20);
   const spillBelow = opt.spillBelow ?? zFoot - spillTol;
-  if (crestLevel <= zFoot && !opt.seedXY) throw new Error('Koruna hráze musí být nad patou.');
+  if (crestLevel <= zFoot && !opt.seedXY) throw new Error(tr('Koruna hráze musí být nad patou.', 'The dam crest must be above the toe.'));
 
   const state = new Uint8Array(N);
   for (const c of damCells) state[c] = DAM;
@@ -195,7 +196,7 @@ export function computeReservoir(grid, damLine, opt = {}) {
     side = sideTest[1] >= sideTest[-1] ? 1 : -1;
   }
   const seed = seeds[side];
-  if (seed < 0 || state[seed]) throw new Error('Nelze umístit semínko nádrže vedle hráze.');
+  if (seed < 0 || state[seed]) throw new Error(tr('Nelze umístit semínko nádrže vedle hráze.', 'Cannot place the reservoir seed next to the dam.'));
   const zSeed = z[seed];
 
   // 4) hlavní šíření až po korunu hráze

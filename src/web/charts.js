@@ -1,4 +1,5 @@
 // Jednoduché SVG grafy bez závislostí.
+import { t as tr, locale } from '../core/i18n.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const el = (tag, attrs = {}, text) => {
@@ -114,7 +115,7 @@ export function profileChart(host, prof, an, o = {}) {
     g.append(el('text', { x: m.l - 4, y: sy(v) + 3, 'text-anchor': 'end' }, v));
   }
   svg.append(g);
-  svg.append(el('text', { x: (m.l + W - m.r) / 2, y: H - 4, 'text-anchor': 'middle', class: 'axis-label' }, 'staničení po ose hráze [m] · výška [m n. m.]'));
+  svg.append(el('text', { x: (m.l + W - m.r) / 2, y: H - 4, 'text-anchor': 'middle', class: 'axis-label' }, tr('staničení po ose hráze [m] · výška [m n. m.]', 'chainage along the dam axis [m] · elevation [m a.s.l.]')));
 
   // těleso hráze: mezi terénem a korunou
   for (const b of an.bodies) {
@@ -173,7 +174,7 @@ export function profileChart(host, prof, an, o = {}) {
     hv.setAttribute('x1', x); hv.setAttribute('x2', x); hv.setAttribute('visibility', 'visible');
     ht.setAttribute('x', x + (x > W / 2 ? -4 : 4)); ht.setAttribute('text-anchor', x > W / 2 ? 'end' : 'start');
     ht.setAttribute('visibility', 'visible');
-    ht.textContent = isFinite(p.z) ? `${p.s.toFixed(0)} m · terén ${p.z.toFixed(1)} · hráz ${Math.max(0, crest - p.z).toFixed(1)} m` : 'bez dat';
+    ht.textContent = isFinite(p.z) ? `${p.s.toFixed(0)} m · ${tr('terén', 'terrain')} ${p.z.toFixed(1)} · ${tr('hráz', 'dam')} ${Math.max(0, crest - p.z).toFixed(1)} m` : tr('bez dat', 'no data');
     o.onHover?.(i);
   });
   const hide = () => { hv.setAttribute('visibility', 'hidden'); ht.setAttribute('visibility', 'hidden'); o.onHover?.(null); };
@@ -181,7 +182,7 @@ export function profileChart(host, prof, an, o = {}) {
   host.append(svg);
   const leg = document.createElement('div');
   leg.className = 'legend';
-  leg.innerHTML = `<span><i style="background:#b08d5b"></i>terén (DMR)</span><span><i style="background:#7d8597"></i>těleso hráze</span><span><i style="background:#c4312b"></i>koruna</span>${o.freeboard ? '<span><i style="background:#2a6fdb"></i>max. hladina</span>' : ''}`;
+  leg.innerHTML = `<span><i style="background:#b08d5b"></i>${tr('terén (DMR)', 'terrain (DEM)')}</span><span><i style="background:#7d8597"></i>${tr('těleso hráze', 'dam body')}</span><span><i style="background:#c4312b"></i>${tr('koruna', 'crest')}</span>${o.freeboard ? `<span><i style="background:#2a6fdb"></i>${tr('max. hladina', 'max. level')}</span>` : ''}`;
   host.append(leg);
 }
 

@@ -1,12 +1,22 @@
 # Přehrady ČR – zátopa, plnění a protržení hráze
 
 Webová aplikace (React + Leaflet, vše běží v prohlížeči) pro vizualizaci hypotetických přehrad v České
-republice z otevřených dat:
+republice z otevřených dat. Rozhraní je **česky i anglicky** (přepínač CZ/EN v záhlaví, nebo `?lang=en`
+v adrese); dokumentace v `docs/` je česky.
+
+*Czech Dams – a browser application for flooding, filling and failure of hypothetical and existing dams
+in the Czech Republic, built on open data (ČÚZK, ČHMÚ, DIBAVOD). The interface is available in Czech and
+English (CZ/EN switch in the header or `?lang=en`); the documentation in `docs/` is in Czech.*
 
 1. **Nakreslíte osu hráze** do mapy a zadáte výšku → aplikace stáhne digitální model reliéfu
    ČÚZK (DMR 4G/5G) jen pro okolí a spočte **zátopu, hladinu, objem a čáru zatopených ploch
    a objemů**, upozorní na obtékání hráze nebo přeliv sedlem.
+   U **existujících nádrží** (141 z DIBAVOD A05) se dno pod hladinou dopočte jako syntetická
+   batymetrie: údaje A05 s fyzikální kontrolou výkladu prostorů, dno nejhlubší v ose toku
+   ZABAGED a bez uzavřených prohlubní, parametry z dávkového zpracování.
 2. **Co se zaplaví:** budovy z RÚIAN (typ, počet bytů → odhad obyvatel) a plocha v obcích.
+   Budovy se stahují jen pro dlaždice 1 × 1 km zasažené vodou (souběžně, s časovým limitem
+   a průběhem), takže výpočet zvládne i údolí s městem (tisíce budov).
 3. **Plnění:** plocha povodí z rozvodnic ČHMÚ, analogová vodoměrná stanice, denní průtoky
    1991–2025 (u zrušených stanic posledních 35 let měření) → rozdělení doby naplnění s ohledem na minimální zůstatkový průtok a výpar.
 4. **Protržení hráze:** parametry průlomu (Froehlich 2008), regresní kulminace a 2D model
@@ -23,7 +33,9 @@ republice z otevřených dat:
 Podrobnosti: [docs/01-reserse.md](docs/01-reserse.md) (data, algoritmy, literatura, validace),
 [docs/02-architektura.md](docs/02-architektura.md) (struktura, datové struktury, paměť),
 [docs/03-analyza-kodu.md](docs/03-analyza-kodu.md) (výkon a kvalita),
-[docs/05-vlna-ohrozeni-nejistoty.md](docs/05-vlna-ohrozeni-nejistoty.md) (modely vlny, ohrožení, nejistota, formát odkazu).
+[docs/04-provoz-bez-serveru.md](docs/04-provoz-bez-serveru.md) (statický provoz),
+[docs/05-vlna-ohrozeni-nejistoty.md](docs/05-vlna-ohrozeni-nejistoty.md) (modely vlny, ohrožení, nejistota, formát odkazu),
+[docs/06-davkove-zpracovani-nadrzi.md](docs/06-davkove-zpracovani-nadrzi.md) (dávkové zpracování 141 nádrží, výklad A05, tvar dna).
 
 ## Spuštění
 
@@ -63,6 +75,7 @@ moduly ani načítání dat. Podrobnosti: [docs/04-provoz-bez-serveru.md](docs/0
 node tools/analyze.mjs --obec "Nové Heřminovy" --tok Opava --vyska 25 --pulka 1100 --protrzeni --hodin 2
 npm run validate   # srovnání s oficiálními parametry existujících nádrží
 node tools/existing-dams.mjs Pastviny Seč   # syntetické dno existujících nádrží vs. DIBAVOD
+node tools/batch-reservoirs.mjs             # dávkové zpracování všech nádrží → public/data/nadrze-tvar.json
 ```
 
 ## Upozornění

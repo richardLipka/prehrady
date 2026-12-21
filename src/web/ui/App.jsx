@@ -6,12 +6,15 @@ import { Field, Spinner } from './common.jsx';
 import { Section } from './common.jsx';
 import { DamPanel, ReservoirPanel, ImpactsPanel, FillPanel, BreakPanel } from './panels.jsx';
 import { About } from './About.jsx';
+import { t as tr } from '../../core/i18n.js';
 
 const BASE = import.meta.env.BASE_URL;
 
 export function App() {
+  // jazyk: změna překreslí celé rozhraní (komponenty čtou texty přes tr() při vykreslení)
+  const lang = useApp((s) => s.lang);
   return (
-    <div className="app">
+    <div className="app" lang={lang}>
       <MapArea />
       <Panel />
       <About />
@@ -42,11 +45,11 @@ function MapTools() {
   if (open) return null;
   return (
     <div className="map-tools">
-      <button onClick={engine.open3D} title="Zobrazí aktuální výřez mapy ve 3D (terén, voda, hráz)">3D pohled</button>
-      <button className={probeMode ? 'on' : ''} onClick={() => engine.setProbeMode(!probeMode)} title="Kliknutím do mapy připnete bod s hloubkou; kliknutím na bod jej smažete">
-        📍 Připínat body
+      <button onClick={engine.open3D} title={tr('Zobrazí aktuální výřez mapy ve 3D (terén, voda, hráz)', 'Shows the current map extent in 3D (terrain, water, dam)')}>{tr('3D pohled', '3D view')}</button>
+      <button className={probeMode ? 'on' : ''} onClick={() => engine.setProbeMode(!probeMode)} title={tr('Kliknutím do mapy připnete bod s hloubkou; kliknutím na bod jej smažete', 'Click the map to pin a depth point; click a point to delete it')}>
+        📍 {tr('Připínat body', 'Pin points')}
       </button>
-      {nProbes > 0 && <button onClick={engine.clearProbes} title="Smaže všechny připnuté body">Smazat body ({nProbes})</button>}
+      {nProbes > 0 && <button onClick={engine.clearProbes} title={tr('Smaže všechny připnuté body', 'Deletes all pinned points')}>{tr('Smazat body', 'Delete points')} ({nProbes})</button>}
     </div>
   );
 }
@@ -58,7 +61,7 @@ function ProbeBox() {
   if (!hasData || open) return null;
   return (
     <div className="probe-box" aria-live="polite">
-      <b>Sonda hloubky</b>
+      <b>{tr('Sonda hloubky', 'Depth probe')}</b>
       <div dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
@@ -81,12 +84,12 @@ function Player() {
   const min = (t) => `${fmt(t / 60)} min`;
   return (
     <div className="player">
-      <button className="play" onClick={engine.togglePlayback} title="Přehrát / pozastavit (mezerník)" aria-label={p.playing ? 'Pozastavit' : 'Přehrát'}>{p.playing ? '❚❚' : '▶'}</button>
-      <input type="range" min={p.t0} max={p.t1} step="any" value={p.t} onChange={(e) => engine.seek(+e.target.value)} aria-label="Čas vlny" />
+      <button className="play" onClick={engine.togglePlayback} title={tr('Přehrát / pozastavit (mezerník)', 'Play / pause (space)')} aria-label={p.playing ? tr('Pozastavit', 'Pause') : tr('Přehrát', 'Play')}>{p.playing ? '❚❚' : '▶'}</button>
+      <input type="range" min={p.t0} max={p.t1} step="any" value={p.t} onChange={(e) => engine.seek(+e.target.value)} aria-label={tr('Čas vlny', 'Wave time')} />
       <span className="tlabel">{min(p.t)} / {min(p.t1)}</span>
-      <Field k="speed" label="" help="Rychlost přehrávání (minut simulace za sekundu)"
+      <Field k="speed" label="" help={tr('Rychlost přehrávání (minut simulace za sekundu)', 'Playback speed (simulated minutes per second)')}
         options={[['60', '1×', '1 min/s'], ['180', '3×', '3 min/s'], ['600', '10×', '10 min/s'], ['1800', '30×', '30 min/s']]} />
-      <Field k="loop" type="checkbox" label="smyčka" />
+      <Field k="loop" type="checkbox" label={tr('smyčka', 'loop')} />
     </div>
   );
 }
@@ -100,22 +103,22 @@ function View3D() {
   return (
     <div className="view3d" hidden={!v3.open}>
       <div className="v3-bar">
-        <b>3D pohled</b>
-        <label>Převýšení <input type="range" min="1" max="10" step="0.5" value={exag} onChange={(e) => { store.set((s) => ({ params: { ...s.params, v3exag: e.target.value } })); engine.setExaggeration(+e.target.value); }} /> <span className="v3-exag">{exag}×</span></label>
-        <Field k="v3base" label="" help="Podklad terénu" onChange={engine.set3DTexture}
-          options={[['ZTM', 'mapa'], ['ORTOFOTO', 'ortofoto'], ['', 'bez podkladu']]} />
-        <Field k="v3water" label="" help="Zobrazená voda" onChange={engine.update3DWater}
-          options={[['auto', 'nádrž / vlna'], ['reservoir', 'před průlomem', 'nádrž před průlomem'], ['none', 'bez vody']]} />
-        <Field k="v3rivers" type="checkbox" label="přítoky" onChange={engine.set3DOverlays} />
-        <button className={`ghost${probeMode ? ' on' : ''}`} onClick={() => engine.setProbeMode(!probeMode)} title="Kliknutím do 3D připnete bod s hloubkou">📍 Připínat body</button>
-        <button className="ghost" onClick={engine.open3D} title="Načte výřez podle aktuálního zobrazení 2D mapy">Výřez z mapy</button>
+        <b>{tr('3D pohled', '3D view')}</b>
+        <label>{tr('Převýšení', 'Exaggeration')} <input type="range" min="1" max="10" step="0.5" value={exag} onChange={(e) => { store.set((s) => ({ params: { ...s.params, v3exag: e.target.value } })); engine.setExaggeration(+e.target.value); }} /> <span className="v3-exag">{exag}×</span></label>
+        <Field k="v3base" label="" help={tr('Podklad terénu', 'Terrain texture')} onChange={engine.set3DTexture}
+          options={[['ZTM', tr('mapa', 'map')], ['ORTOFOTO', tr('ortofoto', 'orthophoto')], ['', tr('bez podkladu', 'none')]]} />
+        <Field k="v3water" label="" help={tr('Zobrazená voda', 'Displayed water')} onChange={engine.update3DWater}
+          options={[['auto', tr('nádrž / vlna', 'reservoir / wave')], ['reservoir', tr('před průlomem', 'before breach'), tr('nádrž před průlomem', 'reservoir before the breach')], ['none', tr('bez vody', 'no water')]]} />
+        <Field k="v3rivers" type="checkbox" label={tr('přítoky', 'tributaries')} onChange={engine.set3DOverlays} />
+        <button className={`ghost${probeMode ? ' on' : ''}`} onClick={() => engine.setProbeMode(!probeMode)} title={tr('Kliknutím do 3D připnete bod s hloubkou', 'Click in 3D to pin a depth point')}>📍 {tr('Připínat body', 'Pin points')}</button>
+        <button className="ghost" onClick={engine.open3D} title={tr('Načte výřez podle aktuálního zobrazení 2D mapy', 'Loads the extent of the current 2D map view')}>{tr('Výřez z mapy', 'Extent from map')}</button>
         <span className="grow" />
-        <button onClick={engine.close3D} title="Esc">✕ Zpět na mapu</button>
+        <button onClick={engine.close3D} title="Esc">✕ {tr('Zpět na mapu', 'Back to map')}</button>
       </div>
       <div className="v3-canvas" ref={host}>
         <div className="v3-labels" ref={labels} />
-        <div className="v3-probe">{v3.probeHtml ? <span dangerouslySetInnerHTML={{ __html: v3.probeHtml }} /> : <><b>Sonda</b> – najeďte kurzorem na terén nebo vodu.</>}</div>
-        <div className="v3-help">Táhnutí: otáčení · pravé tlačítko: posun · kolečko: přiblížení</div>
+        <div className="v3-probe">{v3.probeHtml ? <span dangerouslySetInnerHTML={{ __html: v3.probeHtml }} /> : <><b>{tr('Sonda', 'Probe')}</b> – {tr('najeďte kurzorem na terén nebo vodu.', 'hover over the terrain or water.')}</>}</div>
+        <div className="v3-help">{tr('Táhnutí: otáčení · pravé tlačítko: posun · kolečko: přiblížení', 'Drag: rotate · right button: pan · wheel: zoom')}</div>
       </div>
       <div className="v3-info">{v3.info}</div>
     </div>
@@ -137,25 +140,40 @@ function Panel() {
   }, [hasRes]);
   useEffect(() => { if (breakSt === 'running') setOpen((o) => ({ ...o, 5: true })); }, [breakSt]);
   const tog = (k) => setOpen((o) => ({ ...o, [k]: !o[k] }));
-  const lock = 'Nejprve spočítejte zátopu nebo načtěte existující nádrž (krok 1).';
+  const lock = tr('Nejprve spočítejte zátopu nebo načtěte existující nádrž (krok 1).', 'First compute the flood or load an existing reservoir (step 1).');
   return (
     <aside className="panel">
       <header className="panel-head">
-        <h1>Přehrady ČR</h1>
-        <p className="sub">Zátopa, plnění a protržení hypotetické i existující hráze</p>
+        <div className="head-row">
+          <h1>{tr('Přehrady ČR', 'Czech Dams')}</h1>
+          <LangSwitch />
+        </div>
+        <p className="sub">{tr('Zátopa, plnění a protržení hypotetické i existující hráze', 'Flooding, filling and failure of hypothetical and existing dams')}</p>
         <ScenarioBar />
       </header>
       <div className="steps">
-        <Section n={1} title={isExisting ? 'Hráz – existující nádrž' : 'Hráz'} open={open[1]} onToggle={() => tog(1)}><DamPanel /></Section>
-        <Section n={2} title="Nádrž" locked={!hasRes} lockedHint={lock} open={open[2]} onToggle={() => tog(2)}><ReservoirPanel /></Section>
-        <Section n={3} title="Co se zaplaví" locked={!hasRes} lockedHint={lock} open={open[3]} onToggle={() => tog(3)}><ImpactsPanel /></Section>
-        <Section n={4} title="Přítok a plnění" locked={!hasRes} lockedHint={lock} open={open[4]} onToggle={() => tog(4)}><FillPanel /></Section>
-        <Section n={5} title="Protržení hráze" locked={!hasRes} lockedHint={lock} open={open[5]} onToggle={() => tog(5)}
-          badge={breakSt === 'running' ? 'běží' : breakSt === 'paused' ? 'pozastaveno' : breakSt === 'done' ? 'hotovo' : null}><BreakPanel /></Section>
+        <Section n={1} title={isExisting ? tr('Hráz – existující nádrž', 'Dam – existing reservoir') : tr('Hráz', 'Dam')} open={open[1]} onToggle={() => tog(1)}><DamPanel /></Section>
+        <Section n={2} title={tr('Nádrž', 'Reservoir')} locked={!hasRes} lockedHint={lock} open={open[2]} onToggle={() => tog(2)}><ReservoirPanel /></Section>
+        <Section n={3} title={tr('Co se zaplaví', 'What gets flooded')} locked={!hasRes} lockedHint={lock} open={open[3]} onToggle={() => tog(3)}><ImpactsPanel /></Section>
+        <Section n={4} title={tr('Přítok a plnění', 'Inflow and filling')} locked={!hasRes} lockedHint={lock} open={open[4]} onToggle={() => tog(4)}><FillPanel /></Section>
+        <Section n={5} title={tr('Protržení hráze', 'Dam break')} locked={!hasRes} lockedHint={lock} open={open[5]} onToggle={() => tog(5)}
+          badge={breakSt === 'running' ? tr('běží', 'running') : breakSt === 'paused' ? tr('pozastaveno', 'paused') : breakSt === 'done' ? tr('hotovo', 'done') : null}><BreakPanel /></Section>
       </div>
       <Status />
       <Footer />
     </aside>
+  );
+}
+
+/** Přepínač jazyka rozhraní (čeština / angličtina). */
+function LangSwitch() {
+  const lang = useApp((s) => s.lang);
+  return (
+    <div className="lang-switch" role="radiogroup" aria-label="Jazyk / Language">
+      {[['cs', 'CZ', 'Čeština'], ['en', 'EN', 'English']].map(([k, label, title]) => (
+        <button key={k} className={lang === k ? 'on' : ''} aria-checked={lang === k} role="radio" title={title} lang={k} onClick={() => engine.setLang(k)}>{label}</button>
+      ))}
+    </div>
   );
 }
 
@@ -165,9 +183,9 @@ function ScenarioBar() {
   const file = useRef(null);
   return (
     <div className="scenario-bar">
-      <button className="ghost" disabled={!hasDam} onClick={engine.copyLink} title="Zkopíruje odkaz s hrází, parametry, hladinou a body – po otevření se scénář sám přepočítá">🔗 Odkaz</button>
-      <button className="ghost" disabled={!hasDam} onClick={engine.exportScenario} title="Uloží scénář do souboru JSON">Uložit scénář</button>
-      <button className="ghost" onClick={() => file.current.click()} title="Načte scénář ze souboru JSON">Načíst…</button>
+      <button className="ghost" disabled={!hasDam} onClick={engine.copyLink} title={tr('Zkopíruje odkaz s hrází, parametry, hladinou a body – po otevření se scénář sám přepočítá', 'Copies a link with the dam, parameters, level and points – the scenario recomputes itself when opened')}>🔗 {tr('Odkaz', 'Link')}</button>
+      <button className="ghost" disabled={!hasDam} onClick={engine.exportScenario} title={tr('Uloží scénář do souboru JSON', 'Saves the scenario to a JSON file')}>{tr('Uložit scénář', 'Save scenario')}</button>
+      <button className="ghost" onClick={() => file.current.click()} title={tr('Načte scénář ze souboru JSON', 'Loads a scenario from a JSON file')}>{tr('Načíst…', 'Open…')}</button>
       <input ref={file} type="file" accept=".json,application/json" hidden onChange={(e) => { const f = e.target.files[0]; if (f) engine.importScenario(f); e.target.value = ''; }} />
     </div>
   );
@@ -186,23 +204,23 @@ function Footer() {
   const cache = useApp((s) => s.cache);
   return (
     <footer className="foot">
-      <p className="hint">Orientační model pro vizualizaci, nikoli projekční podklad.</p>
+      <p className="hint">{tr('Orientační model pro vizualizaci, nikoli projekční podklad.', 'An indicative model for visualisation, not a basis for design.')}</p>
       <div className="foot-links">
-        <button className="link" onClick={() => store.set({ about: true })}>O aplikaci, zdroje dat a algoritmy</button>
-        <a href="https://github.com/richardLipka/prehrady" target="_blank" rel="noopener">Zdrojový kód</a>
-        <a href={`${BASE}LICENSE.txt`} target="_blank" rel="noopener">Licence MIT</a>
+        <button className="link" onClick={() => store.set({ about: true })}>{tr('O aplikaci, zdroje dat a algoritmy', 'About, data sources and algorithms')}</button>
+        <a href="https://github.com/richardLipka/prehrady" target="_blank" rel="noopener">{tr('Zdrojový kód', 'Source code')}</a>
+        <a href={`${BASE}LICENSE.txt`} target="_blank" rel="noopener">{tr('Licence MIT', 'MIT licence')}</a>
       </div>
       <div className="foot-author">
-        © 2026 <a href="https://home.zcu.cz/~lipka/" target="_blank" rel="noopener">Richard Lipka</a>, Katedra informatiky a výpočetní techniky, FAV ZČU v Plzni
+        © 2026 <a href="https://home.zcu.cz/~lipka/" target="_blank" rel="noopener">Richard Lipka</a>, {tr('Katedra informatiky a výpočetní techniky, FAV ZČU v Plzni', 'Department of Computer Science and Engineering, Faculty of Applied Sciences, University of West Bohemia, Pilsen')}
       </div>
       <div className="logos">
-        <a href="https://www.kiv.zcu.cz/" target="_blank" rel="noopener" title="Katedra informatiky a výpočetní techniky" className="logo-kiv"><img src={`${BASE}img/kiv-logo.svg`} alt="FAV" /><img src={`${BASE}img/kiv-department.svg`} alt="Katedra informatiky a výpočetní techniky" /></a>
-        <a href="https://fav.zcu.cz/" target="_blank" rel="noopener" title="Fakulta aplikovaných věd ZČU"><img src={`${BASE}img/fav-logo.svg`} alt="Fakulta aplikovaných věd Západočeské univerzity v Plzni" /></a>
+        <a href="https://www.kiv.zcu.cz/" target="_blank" rel="noopener" title={tr('Katedra informatiky a výpočetní techniky', 'Department of Computer Science and Engineering')} className="logo-kiv"><img src={`${BASE}img/kiv-logo.svg`} alt="FAV" /><img src={`${BASE}img/kiv-department.svg`} alt={tr('Katedra informatiky a výpočetní techniky', 'Department of Computer Science and Engineering')} /></a>
+        <a href="https://fav.zcu.cz/" target="_blank" rel="noopener" title={tr('Fakulta aplikovaných věd ZČU', 'Faculty of Applied Sciences, University of West Bohemia')}><img src={`${BASE}img/fav-logo.svg`} alt={tr('Fakulta aplikovaných věd Západočeské univerzity v Plzni', 'Faculty of Applied Sciences, University of West Bohemia in Pilsen')} /></a>
       </div>
       {cache && (
         <p className="hint cache">
-          Mezipaměť výškových dat: {fmt(cache.count)} dlaždic, {fmt(cache.bytes / 1e6)} / {fmt(cache.limit / 1e6)} MB ·{' '}
-          <button className="link" onClick={engine.clearCache}>vymazat</button>
+          {tr('Mezipaměť výškových dat', 'Elevation data cache')}: {fmt(cache.count)} {tr('dlaždic', 'tiles')}, {fmt(cache.bytes / 1e6)} / {fmt(cache.limit / 1e6)} MB ·{' '}
+          <button className="link" onClick={engine.clearCache}>{tr('vymazat', 'clear')}</button>
         </p>
       )}
     </footer>

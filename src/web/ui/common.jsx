@@ -102,7 +102,10 @@ export function Section({ n, title, locked, lockedHint, open, onToggle, badge, c
 
 export function Impacts({ v, label, onRun }) {
   if (!v) return <button onClick={onRun}>{label}</button>;
-  if (v.loading) return <p className="hint"><Spinner /> Načítám budovy a obce z RÚIAN…</p>;
+  if (v.loading) {
+    const p = v.progress;
+    return <p className="hint"><Spinner /> Načítám budovy z RÚIAN{p?.total ? ` – dlaždice ${p.done} / ${p.total} (1 × 1 km), ${fmt(p.n)} budov` : '…'}</p>;
+  }
   if (v.error) return <><Warn level="error">{v.error}</Warn><button onClick={onRun}>Zkusit znovu</button></>;
   const d = v.data;
   return (
@@ -117,6 +120,7 @@ export function Impacts({ v, label, onRun }) {
           ['Budov zaplaveno do 15 / 30 / 60 min', d.first.within.map(([, n]) => fmt(n)).join(' / ')],
         ] : []),
       ]} />
+      {d.failedTiles > 0 && <Warn>Budovy pro {d.failedTiles} z {d.tiles} dlaždic se nepodařilo stáhnout (ČÚZK neodpověděl) – počty jsou nižší. <button className="ghost" onClick={onRun}>Zkusit znovu</button></Warn>}
       {d.uses.length > 0 && <><h3>Podle využití</h3><ul className="list">{d.uses.map(([k, n]) => <li key={k}>{n} × {k}</li>)}</ul></>}
       {d.areas.length > 0 && <><h3>Zatopená plocha v obcích</h3><ul className="list">{d.areas.map(([k, a, t]) => <li key={k}>{k}: {fmt(a / 1e4, 1)} ha{t != null ? <span className="muted"> · zaplavení za {fmtDur(t)}</span> : ''}</li>)}</ul></>}
       <p className="hint">Budovy jsou v mapě zvýrazněny červeně (najetím zobrazíte detail).</p>

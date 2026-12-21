@@ -30,8 +30,11 @@ export const LAYERS = {
  * @param {number} [o.outSR=5514]
  * @param {number} [o.maxFeatures=50000]
  * @param {string} [o.where='1=1']
+ * @param {number} [o.timeoutMs=30000] jedna stránka déle → přerušit a opakovat (jinak by
+ *   zaseklé spojení blokovalo výpočet dopadů donekonečna)
+ * @param {AbortSignal} [o.signal] zrušení celého dotazu (nová hráz, nový výpočet)
  */
-export async function queryLayer(layer, bbox, { outSR = 5514, maxFeatures = 50000, where = '1=1', fetchFn = fetch } = {}) {
+export async function queryLayer(layer, bbox, { outSR = 5514, maxFeatures = 50000, where = '1=1', fetchFn = fetch, timeoutMs = 30000, signal, returnGeometry = true } = {}) {
   const L = typeof layer === 'string' ? LAYERS[layer] : layer;
   const features = [];
   const page = 2000;
@@ -40,16 +43,27 @@ export async function queryLayer(layer, bbox, { outSR = 5514, maxFeatures = 5000
       where,
       geometry: bbox.join(','), geometryType: 'esriGeometryEnvelope', inSR: '5514',
       spatialRel: 'esriSpatialRelIntersects',
-      outFields: L.fields, returnGeometry: 'true', outSR: String(outSR),
+      outFields: L.fields, returnGeometry: String(returnGeometry), outSR: String(outSR),
       resultOffset: String(offset), resultRecordCount: String(page),
       f: 'geojson',
     });
     // opakuje se celé stažení včetně čtení těla (přenos se může přerušit uprostřed)
     const fc = await retry(async () => {
-      const resp = await fetchFn(`${BASE}/${L.svc}/MapServer/${L.id}/query?${p}`);
-      if (!resp.ok) throw new Error(`ČÚZK ${L.svc}/${L.id}: HTTP ${resp.status}`);
-      return resp.json();
-    });
+      if (signal?.aborted) throw new DOMException('zrušeno', 'AbortError');
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), timeoutMs);
+      const onAbort = () => ac.abort();
+      signal?.addEventListener('abort', onAbort);
+      try {
+        const resp = await fetchFn(`${BASE}/${L.svc}/MapServer/${L.id}/query?${p}`, { signal: ac.signal });
+        if (!resp.ok) throw new Error(`ČÚZK ${L.svc}/${L.id}: HTTP ${resp.status}`);
+        return await resp.json();
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        if (e.name === 'AbortError') throw new Error(`ČÚZK ${L.svc}/${L.id}: bez odpovědi do ${timeoutMs / 1000} s`);
+        throw e;
+      } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); }
+    }, 3, signal);
     if (fc.error) throw new Error(`ČÚZK ${L.svc}/${L.id}: ${fc.error.message}`);
     features.push(...(fc.features ?? []));
     if (!fc.features || fc.features.length < page) break;
@@ -57,10 +71,10 @@ export async function queryLayer(layer, bbox, { outSR = 5514, maxFeatures = 5000
   return { type: 'FeatureCollection', features };
 }
 
-async function retry(fn, n = 3) {
+async function retry(fn, n = 3, signal) {
   for (let i = 0; ; i++) {
     try { return await fn(); } catch (e) {
-      if (i >= n) throw e;
+      if (i >= n || signal?.aborted) throw e;
       await new Promise((r) => setTimeout(r, 800 * (i + 1)));
     }
   }

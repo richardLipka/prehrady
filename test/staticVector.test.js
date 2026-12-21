@@ -16,3 +16,18 @@ test('předpřipravené vektory: lokálně uvnitř pokrytí, jinak živý dotaz'
   assert.deepEqual(v.stats, { local: 2, live: 2 });
   assert.deepEqual(bboxOfCoords(poly(5, 7, 3).geometry.coordinates), [5, 7, 8, 10]);
 });
+
+test('dotaz ČÚZK: zaseklé spojení skončí po časovém limitu chybou, ne nekonečným čekáním', async () => {
+  const { queryLayer } = await import('../src/data/cuzkVector.js');
+  let calls = 0;
+  const hang = (url, init) => new Promise((_, rej) => { calls++; init.signal.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError'))); });
+  const t0 = Date.now();
+  await assert.rejects(queryLayer('obec', [0, 0, 1, 1], { fetchFn: hang, timeoutMs: 50 }), /bez odpovědi/);
+  assert.equal(calls, 4, 'tři opakování');
+  assert.ok(Date.now() - t0 < 10000);
+  // zrušení zvenku (nová hráz) se neopakuje
+  const ac = new AbortController();
+  const p = queryLayer('obec', [0, 0, 1, 1], { fetchFn: hang, timeoutMs: 60000, signal: ac.signal });
+  ac.abort();
+  await assert.rejects(p);
+});

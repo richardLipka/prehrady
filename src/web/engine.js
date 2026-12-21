@@ -249,6 +249,7 @@ function initWorker() {
  * nádrž i syntetické dno. Nové číslo běhu zneplatní běžící asynchronní úlohy.
  */
 function resetAll() {
+  S.impAbort?.abort();
   S.runId++;
   worker.postMessage({ type: 'clear', run: S.runId });
   clearTimeout(sharpTimer); sharpSeq++; clearTimeout(V3.timer); renderPending = false;
@@ -906,22 +907,76 @@ function depthArray() {
   }
   return { depth: d, bbox: bb };
 }
+// Budovy v zátopě se stahují po dlaždicích 1 × 1 km, které zátopa skutečně zasahuje (ne celá
+// obálka – údolí s městem a okolní sídla mimo vodu by daly desítky tisíc budov a jediný dotaz
+// stránkovaný po 2000 by trval minuty). Nejvýš IMP_PARALLEL dlaždic najednou, každá stránka
+// s časovým limitem; stažené dlaždice zůstávají v paměti, takže jiná hladina už jen dopočítá.
+const IMP_TILE = 1000, IMP_PARALLEL = 4;
+const impTiles = new Map(); // "tx,ty" → features RÚIAN (jen úspěšně stažené)
+let bldRenderer = null;
+const buildingRenderer = () => (bldRenderer ??= L.canvas({ padding: 0.3, tolerance: 3 }));
 async function impactsFor(grid, depth, bbox, key, arrival = null) {
   const ok = current();
-  set({ [key]: { loading: true } });
+  S.impAbort?.abort();
+  const ac = S.impAbort = new AbortController();
+  // dlaždice se zaplavenými buňkami
+  const tiles = new Map();
+  const W = grid.width;
+  for (let i = 0; i < depth.length; i++) {
+    if (!(depth[i] > 0)) continue;
+    const c = i % W, r = (i - c) / W;
+    const tx = Math.floor((grid.xmin + (c + 0.5) * grid.res) / IMP_TILE), ty = Math.floor((grid.ymax - (r + 0.5) * grid.res) / IMP_TILE);
+    const k = `${tx},${ty}`;
+    if (!tiles.has(k)) tiles.set(k, [tx, ty]);
+  }
+  const total = tiles.size;
+  let done = 0, failed = 0, lastSet = 0;
+  const feats = new Map(); // kód stavebního objektu → prvek (budovy na hranici dlaždic jen jednou)
+  const progress = (force) => {
+    const now = performance.now();
+    if (!force && now - lastSet < 300) return;
+    lastSet = now;
+    if (ok()) set({ [key]: { loading: true, progress: { done, total, n: feats.size } } });
+  };
+  progress(true);
   try {
-    const [bud, obce] = await Promise.all([queryLayer('stavebniObjekt', bbox, { maxFeatures: 60000 }), queryLayer('obec', bbox)]);
+    const obceP = queryLayer('obec', bbox, { signal: ac.signal });
+    const queue = [...tiles.entries()];
+    const worker = async () => {
+      while (queue.length && !ac.signal.aborted) {
+        const [k, [tx, ty]] = queue.shift();
+        let fs = impTiles.get(k);
+        if (!fs) {
+          try {
+            fs = (await queryLayer('stavebniObjekt', [tx * IMP_TILE, ty * IMP_TILE, (tx + 1) * IMP_TILE, (ty + 1) * IMP_TILE], { maxFeatures: 20000, signal: ac.signal })).features;
+            impTiles.set(k, fs);
+          } catch (e) { if (ac.signal.aborted) return; failed++; fs = []; }
+        }
+        for (const f of fs) {
+          const id = f.properties?.kod ?? f.id ?? `${f.geometry?.coordinates?.[0]?.[0]}`;
+          if (!feats.has(id)) feats.set(id, f);
+        }
+        done++;
+        progress(false);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(IMP_PARALLEL, total) }, worker));
+    if (!ok() || ac.signal.aborted) return;
+    if (total && failed === total) throw new Error('ČÚZK (RÚIAN) neodpovídá – budovy se nepodařilo stáhnout. Zkuste to za chvíli znovu.');
+    const obce = await obceP.catch(() => ({ features: [] }));
     if (!ok()) return;
-    const fl = floodedBuildings(bud, grid, depth, arrival);
+    const fl = floodedBuildings({ features: [...feats.values()] }, grid, depth, arrival);
     const ppl = estimatePeople(fl);
     const sum = summarizeBuildings(fl);
     const areas = areaByMunicipality(obce, grid, depth, arrival);
     if (S.buildings) map.removeLayer(S.buildings);
+    const renderer = buildingRenderer();
     S.buildings = L.layerGroup(fl.map((b) => {
       const geom = b.feature.geometry;
       const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
-      return L.polygon(polys.map((rings) => rings.map((ring) => ring.map((p) => toWgs(...p).reverse()))), { color: '#c4312b', weight: 1, fillOpacity: 0.7 })
-        .bindTooltip(`${esc(ZPUSOB_VYUZITI[b.feature.properties.zpusobvyuzitikod] ?? 'budova')} · č. ${esc(b.feature.properties.cisladomovni ?? '–')} · hloubka ${fmt(b.maxDepth, 1)} m${b.arrival != null ? ` · zaplavena za ${fmtDur(b.arrival)}` : ''}`);
+      // popisek až při najetí (funkce) – tisíce předem sestavených řetězců zbytečně zdržují
+      return L.polygon(polys.map((rings) => rings.map((ring) => ring.map((p) => toWgs(...p).reverse()))), { renderer, color: '#c4312b', weight: 1, fillOpacity: 0.7 })
+        .bindTooltip(() => `${esc(ZPUSOB_VYUZITI[b.feature.properties.zpusobvyuzitikod] ?? 'budova')} · č. ${esc(b.feature.properties.cisladomovni ?? '–')} · hloubka ${fmt(b.maxDepth, 1)} m${b.arrival != null ? ` · zaplavena za ${fmtDur(b.arrival)}` : ''}`);
     })).addTo(map);
     const uses = Object.entries(sum.byUse).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, n]) => [ZPUSOB_VYUZITI[k] ?? k, n]);
     // čas prvního zaplavení (vlna): nejdřív zasažená budova a počet budov zaplavených do 15 / 30 / 60 min
@@ -930,8 +985,8 @@ async function impactsFor(grid, depth, bbox, key, arrival = null) {
       const ts = fl.map((b) => b.arrival).filter((t) => t != null).sort((a, b) => a - b);
       first = { t: ts[0] ?? null, within: [15, 30, 60].map((m) => [m, ts.filter((t) => t <= m * 60).length]) };
     }
-    set({ [key]: { data: { buildings: fl.length, dwellings: ppl.dwellings, people: ppl.people, byDepth: sum.byDepth.slice(1), uses, first, areas: areas.map((o) => [o.nazev, o.area, o.arrival]) } } });
-  } catch (e) { if (ok()) set({ [key]: { error: e.message } }); }
+    set({ [key]: { data: { buildings: fl.length, dwellings: ppl.dwellings, people: ppl.people, byDepth: sum.byDepth.slice(1), uses, first, areas: areas.map((o) => [o.nazev, o.area, o.arrival]), failedTiles: failed, tiles: total } } });
+  } catch (e) { if (ok() && !ac.signal.aborted) set({ [key]: { error: e.message } }); }
 }
 function impacts() { const { depth, bbox } = depthArray(); impactsFor(S.res.grid, depth, bbox, 'impacts'); }
 /**
@@ -995,6 +1050,26 @@ function queueTile(D, i) {
   const k = `${tx},${ty}`;
   if (!T.done.has(k) && !T.queued.has(k)) { T.queued.add(k); T.pending.push([tx, ty, k]); }
 }
+/**
+ * Obce v dlaždici – geometrie každé obce jen jednou (polygon Prahy má ~250 kB a dlaždic
+ * v zaplaveném městě jsou desítky): nejdřív kódy bez geometrie, pak jen nové obce.
+ */
+async function obceOnce(D, bb) {
+  const known = (D.obceReq ??= new Map()); // kód → Promise prvku
+  const ids = await queryLayer('obec', bb, { returnGeometry: false });
+  const out = [];
+  for (const f of ids.features) {
+    const k = f.properties?.kod;
+    if (k == null) continue;
+    if (!known.has(k)) {
+      const p = queryLayer('obec', bb, { where: `kod=${Number(k)}` }).then((fc) => fc.features[0] ?? null);
+      p.catch(() => known.delete(k)); // při chybě zkusit znovu s další dlaždicí
+      known.set(k, p);
+    }
+    out.push(known.get(k));
+  }
+  return { type: 'FeatureCollection', features: (await Promise.all(out)).filter(Boolean) };
+}
 /** Stáhne budovy pro čekající dlaždice (nejvýš OBJ_PARALLEL najednou, každou jen jednou). */
 function fetchTiles(D) {
   if (S.dambreak !== D) { clearInterval(D.tileTimer); return; }
@@ -1005,7 +1080,7 @@ function fetchTiles(D) {
     const bb = [tx * TILE, ty * TILE, (tx + 1) * TILE, (ty + 1) * TILE];
     Promise.all([
       queryLayer('stavebniObjekt', bb, { maxFeatures: 20000 }),
-      queryLayer('obec', bb),
+      obceOnce(D, bb),
       queryLayer('budova', bb, { maxFeatures: 5000, where: "druhbud <> 'budova blíže neurčená'" }).catch(() => ({ features: [] })),
       queryLayer('silnice', bb).catch(() => ({ features: [] })),
       queryLayer('zeleznice', bb).catch(() => ({ features: [] })),
@@ -1043,13 +1118,17 @@ function publishObjects(tShown = null) {
   T.items.forEach((it, j) => {
     const hit = T.maxD[j] > 0.05 && T.first[j] <= t + 1e-6;
     let lyr = T.layers.get(j);
-    if (!hit) { if (lyr) lyr.setStyle(OBJ_STYLE.dry); return; }
+    if (!hit) { if (lyr && lyr._st !== 'dry') { lyr.setStyle(OBJ_STYLE.dry); lyr._st = 'dry'; } return; }
     if (!lyr) {
-      lyr = L.polygon(it.polys.map((rings) => rings.map((ring) => ring.map((p) => toWgs(...p).reverse()))), OBJ_STYLE.was)
+      lyr = L.polygon(it.polys.map((rings) => rings.map((ring) => ring.map((p) => toWgs(...p).reverse()))), { ...OBJ_STYLE.was, renderer: buildingRenderer() })
         .bindTooltip(() => objTooltip(T, j)).addTo(S.buildings);
       T.layers.set(j, lyr);
     }
-    const st = { ...(now[j] > 0.05 ? OBJ_STYLE.wet : OBJ_STYLE.was), opacity: 1 };
+    // styl jen při změně (překreslení tisíců budov při každém snímku zdržovalo)
+    const sk = now[j] > 0.05 ? 'wet' : 'was';
+    if (lyr._st === sk) return;
+    lyr._st = sk;
+    const st = { ...OBJ_STYLE[sk], opacity: 1 };
     if (it.vyznamna) Object.assign(st, { weight: 2.5, color: '#5b2a86' });
     lyr.setStyle(st);
   });

@@ -450,7 +450,14 @@ export async function prepareExistingDam(dem, n, o = {}) {
 
   // 5. zátopa nad vyhloubeným dnem
   st('zátopa nad syntetickým dnem…');
-  let r = await computeReservoirAuto(dem, line, { res: 5, crestLevel: top, seedXY, spillBelow: bed - 2, onStatus: o.onStatus });
+  // semínko v nejhlubším místě dna: čára H–A–V pak začíná u dna (ze semínka 100 m od hráze
+  // by začínala až v jeho výšce a objem pod ní by byl soustředěn v prvním bodě)
+  let deepest = -1;
+  for (let i = 0, dm = 0; i < W * H; i++) if (fit.depth[i] > dm) { dm = fit.depth[i]; deepest = i; }
+  const deepXY = deepest >= 0
+    ? [patch.grid.xmin + ((deepest % W) + 0.5) * g1.res, patch.grid.ymax - (Math.floor(deepest / W) + 0.5) * g1.res]
+    : seedXY;
+  let r = await computeReservoirAuto(dem, line, { res: 5, crestLevel: top, seedXY: deepXY, spillBelow: bed - 2, onStatus: o.onStatus });
   // Objem nad vyhloubeným terénem se od odhadu z první zátopy může mírně lišit (vyhloubení
   // buněk těsně nad referenční hladinou, jiné ořezání oblasti) – jeden opravný krok.
   const v1 = atLevel(r.curve, ref.level).volume;
@@ -458,7 +465,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
     st('upřesňuji kalibraci dna…');
     fit = fitBathymetry(f, { volume, target: ref.volume * ref.volume / v1, Dd: fit.Dd });
     patch.grid.data.set(fit.depth);
-    r = await computeReservoirAuto(dem, line, { res: 5, crestLevel: top, seedXY, spillBelow: zs - fit.Dd - 2, onStatus: o.onStatus });
+    r = await computeReservoirAuto(dem, line, { res: 5, crestLevel: top, seedXY: deepXY, spillBelow: zs - fit.Dd - 2, onStatus: o.onStatus });
   }
   bed = zs - fit.Dd;
   r.zFoot = bed;
@@ -482,7 +489,11 @@ export async function prepareExistingDam(dem, n, o = {}) {
     zs, crest, bed, ref, fit: { Dd: fit.Dd, a: fit.a, b: fit.b, note: fit.note },
     modelVolumeRef: atRef.volume, modelAreaZas: zas?.area, officialAreaZas: offA, officialAreaSrc: offSrc,
     maskArea: nMask * cellA, lmax: f.lmax * g1.res, warnings, scanSpill: r1.spill,
-    official: { kota_stal: n.kota_stal, kota_zas: n.kota_zas, kota_ovl: n.kota_ovl, obj_stal: n.obj_stal, obj_zas: n.obj_zas, obj_celk: n.obj_celk },
+    official: {
+      kota_stal: n.kota_stal, kota_zas: n.kota_zas, kota_ovl: n.kota_ovl, obj_stal: n.obj_stal, obj_zas: n.obj_zas, obj_celk: n.obj_celk,
+      pl_stal: n.pl_stal, pl_zas: n.pl_zas, pl_ovl: n.pl_ovl, delka_hraze: n.delka_hraze, vyska_hraze: n.vyska_hraze,
+    },
+    waterPolyArea: polyA,
   };
   return { r, damLine: line };
 }

@@ -1,5 +1,5 @@
 // Panely postupu: 1 hráz → 2 nádrž → 3 dopady → 4 přítok a plnění → 5 protržení.
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useApp, store } from '../store.js';
 import { engine, fmt, fmtDur, tribColor } from '../engine.js';
 import { atLevel } from '../../core/reservoir.js';
@@ -129,7 +129,6 @@ export function ReservoirPanel() {
   if (!r) return null;
   const at = atLevel(r.curve, level);
   const e = r.existing;
-  const pct = (a, b) => (b ? ` (${a >= b ? '+' : ''}${fmt((a - b) / b * 100, 1)} %)` : '');
   const presets = e
     ? [['stálá', e.official.kota_stal], ['zásobní', e.official.kota_zas], ['ovl. retence', e.official.kota_ovl]]
     : [['koruna − převýšení', r.crestLevel - +fb], ['max. bez přelivu', r.maxLevel]];
@@ -141,12 +140,9 @@ export function ReservoirPanel() {
           <b>{e.nazev}</b> ({e.tok}) – {e.typ ?? ''}, hráz {fmt(e.vyska, 1)} m
           <Stats rows={[
             ['Hladina v DMR (sken)', `${fmt(e.zs, 2)} m n. m.`],
-            ['Kóty stálé / zásobní / ovl. retence', `${fmt(e.official.kota_stal, 1)} / ${fmt(e.official.kota_zas, 1)} / ${fmt(e.official.kota_ovl, 1)}`],
             ['Syntetické dno u hráze', `${fmt(e.bed, 1)} m n. m. (hloubka ${fmt(e.fit.Dd, 1)} m, b = ${fmt(e.fit.b, 2)})`],
-            [`Objem při ${fmt(e.ref.level, 1)} – model / DIBAVOD`, `${fmt(e.modelVolumeRef / 1e6, 3)} / ${fmt(e.ref.volume / 1e6, 3)} mil. m³${pct(e.modelVolumeRef, e.ref.volume)}`],
-            e.modelAreaZas && [`Plocha při kótě zás. prostoru – model / ${e.officialAreaSrc ?? 'A05'}`, `${fmt(e.modelAreaZas / 1e4, 1)} / ${fmt(e.officialAreaZas / 1e4, 1)} ha${pct(e.modelAreaZas, e.officialAreaZas)}`],
           ]} />
-          <span className="hint">Dno je odhad kalibrovaný na objem {e.ref.what}.</span>
+          <ExistingCompare r={r} e={e} />
         </div>
       )}
       <div className="level">
@@ -179,15 +175,91 @@ export function ReservoirPanel() {
       <Chart deps={[r, level]} draw={(el) => lineChart(el, {
         x: r.curve.h, xLabel: 'hladina [m n. m.]', marker: level, xFmt: (v) => fmt(v),
         series: [
-          { y: r.curve.area.map((a) => a / 1e4), color: '#2a9d8f', label: 'plocha [ha]' },
-          { y: r.curve.volume.map((v) => v / 1e6), color: '#1f63c6', label: 'objem [mil. m³]', axis: 'right' },
+          { y: r.curve.area.map((a) => a / 1e4), color: '#2a9d8f', label: 'plocha [ha]', points: e && officialPoints(e).area },
+          { y: r.curve.volume.map((v) => v / 1e6), color: '#1f63c6', label: 'objem [mil. m³]', axis: 'right', points: e && officialPoints(e).volume },
         ],
+        pointsLabel: e ? 'údaje A05 (DIBAVOD)' : null,
       })} />
       <div className="row">
         <button className="ghost" onClick={engine.exportCsv}>⬇ Čára H–A–V (CSV)</button>
         <button className="ghost" onClick={engine.exportGeojson}>⬇ Zátopa (GeoJSON)</button>
       </div>
     </>
+  );
+}
+
+// ---- existující nádrž: načtené údaje (DIBAVOD A05, ZABAGED) vs. vypočtené modelem
+/** Oficiální body čáry H–A–V: kumulativní objemy a plochy při kótách prostorů. */
+function officialLevels(e) {
+  const o = e.official;
+  const vz = o.obj_stal != null && o.obj_zas != null ? o.obj_stal + o.obj_zas : null;
+  return [
+    { k: 'stálé nadržení', L: o.kota_stal, V: o.obj_stal, A: o.pl_stal },
+    { k: 'zásobní prostor', L: o.kota_zas, V: vz, A: o.pl_zas },
+    { k: 'ovl. retence', L: o.kota_ovl, V: o.obj_celk, A: o.pl_ovl },
+  ].filter((q) => q.L != null && (q.V != null || q.A != null));
+}
+function officialPoints(e) {
+  const lv = officialLevels(e);
+  return {
+    area: lv.filter((q) => q.A).map((q) => [q.L, q.A, `${q.k}: ${fmt(q.A, 1)} ha při ${fmt(q.L, 2)} m n. m. (A05)`]),
+    volume: lv.filter((q) => q.V).map((q) => [q.L, q.V, `${q.k}: ${fmt(q.V, 3)} mil. m³ při ${fmt(q.L, 2)} m n. m. (A05)`]),
+  };
+}
+function ExistingCompare({ r, e }) {
+  const o = e.official;
+  const inRange = (L) => L != null && L >= r.minLevel - 1e-6 && L <= r.maxLevel + 1e-6;
+  const diff = (m, ofc) => {
+    if (m == null || ofc == null || !ofc) return null;
+    return (m - ofc) / ofc * 100;
+  };
+  const cls = (d) => (d == null ? '' : Math.abs(d) <= 5 ? 'ok' : Math.abs(d) <= 15 ? 'warn' : 'bad');
+  const pctTxt = (d) => (d == null ? '' : `${d >= 0 ? '+' : ''}${fmt(d, 1)} %`);
+  const calibrated = (q) => Math.abs(q.L - e.ref.level) < 0.01 && q.V != null && Math.abs(q.V * 1e6 - e.ref.volume) < 1;
+  const rows = [];
+  for (const q of officialLevels(e)) {
+    const ok = inRange(q.L), m = ok ? atLevel(r.curve, q.L) : null;
+    const note = !ok ? (q.L > r.maxLevel ? `nad max. hladinou modelu ${fmt(r.maxLevel, 2)}` : 'pod dnem modelu') : null;
+    if (q.V != null) {
+      const mv = m ? m.volume / 1e6 : null, d = diff(mv, q.V);
+      rows.push({ g: `${q.k} (${fmt(q.L, 2)} m n. m.)`, k: 'objem', a: `${fmt(q.V, 3)} mil. m³`, m: mv != null ? `${fmt(mv, 3)} mil. m³` : '–', d, note: note ?? (calibrated(q) ? 'kalibrace dna' : null) });
+    }
+    if (q.A != null) {
+      const ma = m ? m.area / 1e4 : null, d = diff(ma, q.A);
+      rows.push({ g: q.V == null ? `${q.k} (${fmt(q.L, 2)} m n. m.)` : null, k: 'plocha', a: `${fmt(q.A, 1)} ha`, m: ma != null ? `${fmt(ma, 1)} ha` : '–', d, note });
+    }
+  }
+  if (e.waterPolyArea) {
+    const m = inRange(e.zs) ? atLevel(r.curve, e.zs + 0.01).area / 1e4 : null;
+    rows.push({ g: `hladina při skenování (${fmt(e.zs, 2)} m n. m.)`, k: 'plocha – vodní plocha ZABAGED', a: `${fmt(e.waterPolyArea / 1e4, 1)} ha`, m: m != null ? `${fmt(m, 1)} ha` : '–', d: diff(m, e.waterPolyArea / 1e4) });
+  }
+  if (o.vyska_hraze) {
+    const mh = r.crestLevel - r.zFoot;
+    rows.push({ g: 'hráz', k: 'výška (koruna − dno u hráze)', a: `${fmt(o.vyska_hraze, 1)} m`, m: `${fmt(mh, 1)} m`, d: diff(mh, o.vyska_hraze), note: 'koruna z DMR, dno odhad' });
+  }
+  if (o.delka_hraze) rows.push({ g: o.vyska_hraze ? null : 'hráz', k: 'délka v koruně', a: `${fmt(o.delka_hraze)} m`, m: `${fmt(r.dam.crestLength)} m`, d: diff(r.dam.crestLength, o.delka_hraze), note: 'osa ZABAGED' });
+  if (o.kota_stal != null && o.kota_stal === o.kota_zas) rows[0] && (rows[0].note = `${rows[0].note ? `${rows[0].note}; ` : ''}kóta stálého nadržení v A05 je shodná se zásobní – údaj zřejmě chybný`);
+  if (o.kota_zas != null) rows.push({ g: 'hladina', k: 'kóta zás. prostoru vs. hladina v DMR', a: `${fmt(o.kota_zas, 2)} m n. m.`, m: `${fmt(e.zs, 2)} m n. m.`, d: null, note: `${e.zs >= o.kota_zas ? '+' : ''}${fmt(e.zs - o.kota_zas, 2)} m (stav při skenování)` });
+  return (
+    <div className="compare">
+      <h3>Načtené údaje a výpočet</h3>
+      <table className="obj-table cmp-table">
+        <thead><tr><th>veličina</th><th title="DIBAVOD A05 / ZABAGED">načteno</th><th>model</th><th>rozdíl</th></tr></thead>
+        <tbody>
+          {rows.map((x, i) => (
+            <Fragment key={i}>
+              {x.g && <tr className="grp"><td colSpan={4}>{x.g}</td></tr>}
+              <tr>
+                <td>{x.k}{x.note && <div className="muted note">{x.note}</div>}</td>
+                <td>{x.a}</td><td>{x.m}</td>
+                <td className={cls(x.d)}>{pctTxt(x.d)}</td>
+              </tr>
+            </Fragment>
+          ))}
+        </tbody>
+      </table>
+      <p className="hint">Objem „{e.ref.what}“ slouží ke kalibraci syntetického dna (shoda je vynucená); ostatní řádky jsou nezávislá kontrola. Plochy a objemy nad hladinou při skenování počítá model přímo z DMR, pod ní z odhadnutého dna. Body A05 jsou vyznačeny i v grafu čáry H–A–V.</p>
+    </div>
   );
 }
 

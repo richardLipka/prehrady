@@ -64,12 +64,20 @@ export function lineChart(host, o) {
     let d = '';
     s.y.forEach((v, i) => { if (v == null || !isFinite(v)) return; d += `${d ? 'L' : 'M'}${sx(xs[i]).toFixed(1)},${a.sy(v).toFixed(1)}`; });
     svg.append(el('path', { d, stroke: s.color, fill: 'none', 'stroke-width': 2 }));
+    // body k porovnání (např. oficiální údaje A05): [x, y, popisek]
+    for (const [px, py, tip] of s.points ?? []) {
+      if (px == null || py == null || px < xmin || px > xmax) continue;
+      const c = el('circle', { cx: sx(px), cy: a.sy(py), r: 4.5, fill: '#fff', stroke: s.color, 'stroke-width': 2 });
+      if (tip) { const t = el('title', {}); t.textContent = tip; c.append(t); }
+      svg.append(c);
+    }
   }
   if (o.marker != null) svg.append(el('line', { x1: sx(o.marker), x2: sx(o.marker), y1: m.t, y2: H - m.b, class: 'marker' }));
   host.append(svg);
   const leg = document.createElement('div');
   leg.className = 'legend';
-  leg.innerHTML = o.series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join('');
+  leg.innerHTML = o.series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join('')
+    + (o.pointsLabel ? `<span><i class="pt"></i>${o.pointsLabel}</span>` : '');
   host.append(leg);
 }
 

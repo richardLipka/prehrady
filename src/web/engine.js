@@ -278,7 +278,12 @@ const current = () => { const r = S.runId; return () => r === S.runId; };
 // ================================================================ existující nádrže (DIBAVOD A05)
 async function loadNadrze() {
   try {
-    const list = await (await fetch(`${import.meta.env.BASE_URL}data/nadrze.json`)).json();
+    const [list, tvar] = await Promise.all([
+      fetch(`${import.meta.env.BASE_URL}data/nadrze.json`).then((r) => r.json()),
+      // parametry tvaru dna ověřené dávkovým zpracováním (tools/batch-reservoirs.mjs)
+      fetch(`${import.meta.env.BASE_URL}data/nadrze-tvar.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
+    ]);
+    for (const n of list) if (tvar[n.id]) n.bathy = tvar[n.id];
     const strip = (s) => s.replace(/^(VD|ČEZ VE - VD)\s+/i, '');
     const ok = list.filter((n) => n.kota_zas && n.obj_stal != null && n.obj_zas != null || n.obj_celk)
       .map((n) => ({ ...n, label: strip(n.nazev), volume: (n.obj_stal ?? 0) + (n.obj_zas ?? 0) || n.obj_celk }))
@@ -347,7 +352,7 @@ function onReservoir(m) {
     set((s) => ({ params: { ...s.params, mode: /beton|zdiv/i.test(e.typ_hraze ?? '') ? 'instant' : 'overtopping' } }));
     existing = {
       nazev: e.nazev, tok: e.tok, typ: e.typ_hraze, vyska: e.vyska_hraze, zs: e.zs, official: o, bed: e.bed, fit: e.fit,
-      ref: e.ref, crest: e.crest, waterPolyArea: e.waterPolyArea, modelVolumeRef: e.modelVolumeRef, modelAreaZas: e.modelAreaZas, officialAreaZas: e.officialAreaZas, officialAreaSrc: e.officialAreaSrc,
+      ref: e.ref, crest: e.crest, waterPolyArea: e.waterPolyArea, a05: e.a05, bathySource: !!e.bathySource, modelVolumeRef: e.modelVolumeRef, modelAreaZas: e.modelAreaZas, officialAreaZas: e.officialAreaZas, officialAreaSrc: e.officialAreaSrc,
     };
     for (const t of e.warnings) w.push({ text: t });
   }

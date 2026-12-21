@@ -191,6 +191,12 @@ export function ReservoirPanel() {
 // ---- existující nádrž: načtené údaje (DIBAVOD A05, ZABAGED) vs. vypočtené modelem
 /** Oficiální body čáry H–A–V: kumulativní objemy a plochy při kótách prostorů. */
 function officialLevels(e) {
+  // body po fyzikálním výkladu A05 (src/core/a05.js): správný význam objemů, nespolehlivé označeny
+  if (e.a05?.points) {
+    const name = { stal: 'stálé nadržení', zas: 'zásobní prostor', ovl: 'ovl. retence' };
+    return e.a05.points.map((p) => ({ k: name[p.key], L: p.level, V: p.volume != null ? p.volume / 1e6 : null, A: p.area != null ? p.area / 1e4 : null, badV: !p.volumeOk, badA: !p.areaOk }))
+      .filter((q) => q.V != null || q.A != null);
+  }
   const o = e.official;
   const vz = o.obj_stal != null && o.obj_zas != null ? o.obj_stal + o.obj_zas : null;
   return [
@@ -222,11 +228,11 @@ function ExistingCompare({ r, e }) {
     const note = !ok ? (q.L > r.maxLevel ? `nad max. hladinou modelu ${fmt(r.maxLevel, 2)}` : 'pod dnem modelu') : null;
     if (q.V != null) {
       const mv = m ? m.volume / 1e6 : null, d = diff(mv, q.V);
-      rows.push({ g: `${q.k} (${fmt(q.L, 2)} m n. m.)`, k: 'objem', a: `${fmt(q.V, 3)} mil. m³`, m: mv != null ? `${fmt(mv, 3)} mil. m³` : '–', d, note: note ?? (calibrated(q) ? 'kalibrace dna' : null) });
+      rows.push({ g: `${q.k} (${fmt(q.L, 2)} m n. m.)`, k: 'objem', a: `${fmt(q.V, 3)} mil. m³`, m: mv != null ? `${fmt(mv, 3)} mil. m³` : '–', d: q.badV ? null : d, note: q.badV ? 'údaj A05 v rozporu s ostatními kótami a plochami – nehodnotí se' : note ?? (calibrated(q) ? 'kalibrace dna' : null) });
     }
     if (q.A != null) {
       const ma = m ? m.area / 1e4 : null, d = diff(ma, q.A);
-      rows.push({ g: q.V == null ? `${q.k} (${fmt(q.L, 2)} m n. m.)` : null, k: 'plocha', a: `${fmt(q.A, 1)} ha`, m: ma != null ? `${fmt(ma, 1)} ha` : '–', d, note });
+      rows.push({ g: q.V == null ? `${q.k} (${fmt(q.L, 2)} m n. m.)` : null, k: 'plocha', a: `${fmt(q.A, 1)} ha`, m: ma != null ? `${fmt(ma, 1)} ha` : '–', d: q.badA ? null : d, note: q.badA ? 'plocha A05 v rozporu s plochami při ostatních kótách' : note });
     }
   }
   if (e.waterPolyArea) {
@@ -238,7 +244,7 @@ function ExistingCompare({ r, e }) {
     rows.push({ g: 'hráz', k: 'výška (koruna − dno u hráze)', a: `${fmt(o.vyska_hraze, 1)} m`, m: `${fmt(mh, 1)} m`, d: diff(mh, o.vyska_hraze), note: 'koruna z DMR, dno odhad' });
   }
   if (o.delka_hraze) rows.push({ g: o.vyska_hraze ? null : 'hráz', k: 'délka v koruně', a: `${fmt(o.delka_hraze)} m`, m: `${fmt(r.dam.crestLength)} m`, d: diff(r.dam.crestLength, o.delka_hraze), note: 'osa ZABAGED' });
-  if (o.kota_stal != null && o.kota_stal === o.kota_zas) rows[0] && (rows[0].note = `${rows[0].note ? `${rows[0].note}; ` : ''}kóta stálého nadržení v A05 je shodná se zásobní – údaj zřejmě chybný`);
+  if (!e.a05 && o.kota_stal != null && o.kota_stal === o.kota_zas) rows[0] && (rows[0].note = `${rows[0].note ? `${rows[0].note}; ` : ''}kóta stálého nadržení v A05 je shodná se zásobní – údaj zřejmě chybný`);
   if (o.kota_zas != null) rows.push({ g: 'hladina', k: 'kóta zás. prostoru vs. hladina v DMR', a: `${fmt(o.kota_zas, 2)} m n. m.`, m: `${fmt(e.zs, 2)} m n. m.`, d: null, note: `${e.zs >= o.kota_zas ? '+' : ''}${fmt(e.zs - o.kota_zas, 2)} m (stav při skenování)` });
   return (
     <div className="compare">
@@ -258,6 +264,8 @@ function ExistingCompare({ r, e }) {
           ))}
         </tbody>
       </table>
+      {e.a05?.notes?.length > 0 && <ul className="hint">{e.a05.notes.map((t, i) => <li key={i}>Údaje A05: {t}.</li>)}</ul>}
+      {e.fit?.shape && <p className="hint">Tvar dna: {e.fit.shape === 'river' ? 'nejhlubší místo řezu na ose toku ZABAGED' : 'nejhlubší místo uprostřed vodní plochy'}, podélný exponent a = {fmt(e.fit.a, 2)}, příčný b = {fmt(e.fit.b, 2)}, hloubka u hráze {fmt(e.fit.Dd, 1)} m{e.bathySource ? ' (parametry z dávkového zpracování)' : ''}.</p>}
       <p className="hint">Objem „{e.ref.what}“ slouží ke kalibraci syntetického dna (shoda je vynucená); ostatní řádky jsou nezávislá kontrola. Plochy a objemy nad hladinou při skenování počítá model přímo z DMR, pod ní z odhadnutého dna. Body A05 jsou vyznačeny i v grafu čáry H–A–V.</p>
     </div>
   );

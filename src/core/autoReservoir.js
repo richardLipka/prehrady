@@ -20,6 +20,11 @@ export async function computeReservoirAuto(dem, damLine, opt = {}) {
   const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
   const buf0 = opt.initialBuffer ?? Math.max(2000, 4 * span);
   let bbox = [Math.min(...xs) - buf0, Math.min(...ys) - buf0, Math.max(...xs) + buf0, Math.max(...ys) + buf0];
+  // explicitní semínko (nejhlubší místo dna) může ležet daleko od hráze – musí být v oblasti
+  if (opt.seedXY) {
+    const [sx, sy] = opt.seedXY, b = 500;
+    bbox = [Math.min(bbox[0], sx - b), Math.min(bbox[1], sy - b), Math.max(bbox[2], sx + b), Math.max(bbox[3], sy + b)];
+  }
   const log = [];
   for (let iter = 0; iter < 12; iter++) {
     const cells = ((bbox[2] - bbox[0]) / res) * ((bbox[3] - bbox[1]) / res);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { distanceToShore, geodesicDistance, shapeFields, fitBathymetry } from '../src/core/bathymetry.js';
+import { distanceToShore, geodesicDistance, shapeFields, fitBathymetry, fitBathymetry2, riverShape } from '../src/core/bathymetry.js';
 import { decodeNet, upstreamOf, tributarySummary, findDamSegment } from '../src/core/riverNet.js';
 
 test('vzdálenost od břehu a geodetická vzdálenost', () => {
@@ -30,6 +30,30 @@ test('kalibrace syntetického dna na objem', () => {
   // bez výšky hráze se dopočte hloubka
   const fit2 = fitBathymetry(f, { volume, target });
   assert.ok(Math.abs(fit2.volume / target - 1) < 1e-3);
+});
+
+test('dno podle osy toku a kalibrace na dva objemy', () => {
+  const W = 202, H = 42, m = new Uint8Array(W * H);
+  for (let r = 1; r < H - 1; r++) for (let c = 1; c < W - 1; c++) m[r * W + c] = 1;
+  const dam = []; for (let r = 0; r < H; r++) dam.push(r * W);
+  // tok u severního břehu (řádek 8), ne ve středu vodní plochy
+  const river = new Uint8Array(W * H); for (let c = 1; c < W - 1; c++) river[8 * W + c] = 1;
+  const f = riverShape(shapeFields(m, W, H, dam), m, W, H, river);
+  const fit = fitBathymetry(f, { volume: (d) => d.reduce((a, v) => a + v, 0) * 25, target: 8e5, Dd: 20 });
+  // v každém příčném řezu je nejhlubší místo na toku
+  for (const c of [20, 100, 180]) {
+    let best = -1, dm = -1;
+    for (let r = 1; r < H - 1; r++) if (fit.depth[r * W + c] > dm) { dm = fit.depth[r * W + c]; best = r; }
+    assert.equal(best, 8, `řez ${c}`);
+  }
+  // druhý objem: objem v první polovině délky (u hráze) určí podélný exponent a
+  const half = (d) => { let v = 0; for (let r = 0; r < H; r++) for (let c = 0; c < 101; c++) v += d[r * W + c]; return v * 25; };
+  const vol = (d) => d.reduce((a, v) => a + v, 0) * 25;
+  const truth = fitBathymetry(f, { volume: vol, target: 8e5, Dd: 20, a: 2 });
+  const f2 = fitBathymetry2(f, { volume: vol, target: 8e5, Dd: 20, volume2: half, target2: half(truth.depth), free: 'a' });
+  assert.ok(Math.abs(f2.a - 2) < 0.1, `a = ${f2.a}`);
+  assert.ok(Math.abs(f2.err2) < 0.01);
+  assert.ok(Math.abs(f2.volume / 8e5 - 1) < 1e-3);
 });
 
 test('říční síť: povodí nad profilem a strom přítoků', () => {

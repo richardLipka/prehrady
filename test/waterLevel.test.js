@@ -37,15 +37,23 @@ test('smíšené buňky břehu na hrubé mřížce se zvednou na hladinu', () =>
   assert.equal(coarse.data[6], 20, 'břeh nad hladinou beze změny');
 });
 
-test('přeliv se nehlásí v pásu u osy hráze (spillIgnoreRadius)', () => {
-  // údolí V→Z, hráz ve sloupci 10; prohlubeň těsně před hrází (vzdušní líc pod osou)
-  const W = 21, H = 7, z = new Float32Array(W * H);
+test('uzavřená prohlubeň (lom) se zaplaví, únik na okraj je přeliv', () => {
+  // údolí V→Z, hráz ve sloupci 10, pod hrází (východ) terén o 8 m níž až k okraji
+  const W = 21, H = 9, z = new Float32Array(W * H);
   for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) z[r * W + c] = (r === 0 || r === H - 1 ? 30 : 10) + (c > 10 ? -8 : 0);
-  z[3 * W + 9] = 2; // prohlubeň u hráze
+  // lom v nádrži: dno 0 m (pod patou 10 − 1), obklopený terénem 10 m
+  for (let r = 3; r <= 5; r++) for (let c = 3; c <= 5; c++) z[r * W + c] = 0;
   const g = new Grid({ width: W, height: H, xmin: 0, ymax: H * 5, res: 5, data: z });
-  const dam = [[52.5, 0], [52.5, 35]];
-  const a = computeReservoir(g, dam, { crestLevel: 25, seedXY: [12.5, 17.5], spillBelow: 7 });
-  assert.ok(a.spill, 'bez pásu je prohlubeň „přeliv“');
-  const b = computeReservoir(g, dam, { crestLevel: 25, seedXY: [12.5, 17.5], spillBelow: 7, spillIgnoreRadius: 10 });
-  assert.equal(b.spill, null);
+  const dam = [[52.5, 0], [52.5, 45]];
+  const a = computeReservoir(g, dam, { crestLevel: 25, seedXY: [7.5, 22.5], spillBelow: 9 });
+  assert.equal(a.spill, null, 'lom není přeliv');
+  assert.equal(a.maxLevel, 25);
+  const at12 = a.curve.volume[a.curve.h.findIndex((h) => h >= 12)];
+  assert.ok(at12 >= 9 * 25 * 12, 'objem obsahuje vodu v lomu');
+  // sedlo do údolí pod hrází: řádek 0 snížen na 12 m kolem západního konce hráze → únik
+  const z2 = z.slice();
+  for (let c = 6; c < W; c++) z2[0 * W + c] = c > 10 ? 1 : 12;
+  for (let c = 6; c <= 10; c++) z2[1 * W + c] = 12;
+  const b = computeReservoir(new Grid({ width: W, height: H, xmin: 0, ymax: H * 5, res: 5, data: z2 }), [[52.5, 0.5], [52.5, 39.5]], { crestLevel: 25, seedXY: [7.5, 22.5], spillBelow: 9 });
+  assert.ok(b.spill && b.spill.level <= 12.01, 'únik sedlem pod hráz je přeliv');
 });

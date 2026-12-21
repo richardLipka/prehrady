@@ -1,3 +1,5 @@
+import { MinHeap } from './heap.js';
+
 // Syntetická batymetrie existující nádrže.
 //
 // DMR z leteckého laserového skenování neproniká vodou – hladina nádrže je v něm plochá
@@ -13,6 +15,11 @@
 //   Dd  hloubka u hráze = zs − kóta dna u hráze (koruna − výška hráze)
 //   a   podélný tvar (1 = dno klesá k hrázi lineárně, jako zatopené údolí se stálým sklonem)
 //   b   příčný tvar (1 = trojúhelník/V, < 1 = plochá „vana“, > 1 = úzké hluboké koryto)
+//
+// Varianta „river“ (riverShape): příčný tvar podle osy toku ZABAGED vedené nádrží –
+//   s = δ / (δ + δr), δr vzdálenost od osy toku. Nejhlubší místo v každém příčném řezu
+//   leží na toku (původní koryto je skutečné dno a nejnižší bod nádrže), ne ve středu
+//   vodní plochy. Podélný exponent a lze dopočítat z druhého objemu (stálé nadržení).
 //
 // Při známém Dd se dopočítá b (objem klesá s rostoucím b monotónně); když ani b na mezích
 // objem nevysvětlí, dopočítá se Dd. Podobné principy (hloubka z tvaru vodní plochy
@@ -122,6 +129,56 @@ export function shapeFields(mask, W, H, damCells) {
   return { t, s, lmax, unreached, near: near.size };
 }
 
+/**
+ * Příčný tvar podle osy toku: s = δ/(δ + δr). Vrací nový objekt polí (t zůstává).
+ * @param {Uint8Array} river 1 = buňka na ose toku (uvnitř masky)
+ */
+export function riverShape(f, mask, W, H, river) {
+  const delta = distanceToShore(mask, W, H);
+  const notRiver = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) notRiver[i] = river[i] ? 0 : 1;
+  const dr = distanceToShore(notRiver, W, H); // vzdálenost k nejbližší buňce toku
+  const s = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    if (!mask[i] || !(f.t[i] > 0)) continue;
+    s[i] = river[i] ? 1 : delta[i] / (delta[i] + dr[i] || 1);
+  }
+  return { ...f, s, shape: 'river' };
+}
+
+/**
+ * Odvodnitelný příčný tvar: každá buňka dostane nejvýš hodnotu s nejužšího místa na nejlepší
+ * cestě k toku / ose u hráze (maximin, šíření z buňky s s = 1 nejblíž hrázi). Boční zátoka
+ * s úzkým ústím tak nemá uprostřed hlubší dno než v ústí – dno bez uzavřených prohlubní
+ * odvodňuje do původního toku a ten k hrázi; jinak by objem pod nižší hladinou ležel
+ * v prohlubních, které zátopa zaplaví až při vyšší hladině.
+ */
+export function drainShape(f, W, H) {
+  const { t, s } = f, N = W * H;
+  let start = -1;
+  for (let i = 0; i < N; i++) if (s[i] >= 1 && t[i] > 0 && (start < 0 || t[i] > t[start])) start = i;
+  if (start < 0) return f;
+  const v = new Float32Array(N).fill(-1);
+  const heap = new MinHeap(4096);
+  v[start] = 1; heap.push(-1, start);
+  while (heap.size) {
+    const c = heap.pop(), vc = v[c];
+    const col = c % W, row = (c - col) / W;
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      if (!dr && !dc) continue;
+      const cc = col + dc, rr = row + dr;
+      if (cc < 0 || rr < 0 || cc >= W || rr >= H) continue;
+      const j = rr * W + cc;
+      if (!(t[j] > 0 && s[j] > 0)) continue;
+      const cand = Math.min(vc, s[j]);
+      if (cand > v[j] + 1e-7) { v[j] = cand; heap.push(-cand, j); }
+    }
+  }
+  const s2 = new Float32Array(N);
+  for (let i = 0; i < N; i++) s2[i] = v[i] > 0 ? v[i] : 0;
+  return { ...f, s: s2 };
+}
+
 /** Hloubky d = Dd · t^a · s^b (jen v masce). */
 export function depthField(f, Dd, a, b, out) {
   const { t, s } = f;
@@ -145,7 +202,7 @@ export function fitBathymetry(f, o) {
   const B0 = 0.15, B1 = 4;
   let Dd = o.Dd, b, note = '';
   const bisect = (lo, hi, fn, inc) => { // najde x s fn(x) = target; inc = fn roste s x
-    for (let k = 0; k < 50; k++) { const m = (lo + hi) / 2; ((fn(m) < o.target) === inc ? (lo = m) : (hi = m)); }
+    for (let k = 0; k < (o.iters ?? 40); k++) { const m = (lo + hi) / 2; ((fn(m) < o.target) === inc ? (lo = m) : (hi = m)); }
     return (lo + hi) / 2;
   };
   if (Dd > 0) {
@@ -160,4 +217,65 @@ export function fitBathymetry(f, o) {
   }
   depthField(f, Dd, a, b, d);
   return { depth: d, Dd, a, b, volume: o.volume(d), note };
+}
+
+/**
+ * Kalibrace se dvěma objemy: hlavní (o.volume → o.target) se splní přesně (b, případně Dd),
+ * druhý objem (o.volume2 → o.target2, typicky stálé nadržení) určí jeden další parametr:
+ *  o.free = 'a'  podélný exponent (0,3–4),
+ *  o.free = 'Dd' hloubka u hráze, jen mělčí než o.Dd (0,55–1 ×): výška hráze v A05 se měří
+ *                od základové spáry, dno koryta u hráze bývá o několik metrů výš.
+ * Bez druhého objemu = fitBathymetry.
+ */
+export function fitBathymetry2(f, o) {
+  if (!o.volume2 || !(o.target2 > 0) || !o.free) return { ...fitBathymetry(f, { ...o, a: o.a ?? 1 }), err2: null };
+  const free = o.free === 'Dd' && o.Dd > 0 ? 'Dd' : 'a';
+  const make = free === 'a' ? (x) => ({ ...o, a: x }) : (x) => ({ ...o, a: o.a ?? 1, Dd: o.Dd * x });
+  const [lo0, hi0] = free === 'a' ? [0.3, 4] : [o.DdMin ?? 0.55, 1];
+  const err = (x) => {
+    const r = fitBathymetry(f, make(x));
+    const v2 = o.volume2(r.depth);
+    return { r, v2, e: v2 / o.target2 - 1, x };
+  };
+  // hrubé vzorkování na log ose, pak zlatý řez kolem nejlepšího
+  let best = null;
+  const K = o.coarse ?? 9;
+  for (let k = 0; k < K; k++) {
+    const x = Math.exp(Math.log(lo0) + (Math.log(hi0) - Math.log(lo0)) * k / (K - 1));
+    const t = err(x);
+    if (!best || Math.abs(t.e) < Math.abs(best.e)) best = t;
+  }
+  const step = (Math.log(hi0) - Math.log(lo0)) / (K - 1);
+  let lo = Math.max(Math.log(lo0), Math.log(best.x) - step), hi = Math.min(Math.log(hi0), Math.log(best.x) + step);
+  for (let k = 0; k < (o.golden ?? 10); k++) {
+    const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618;
+    const x1 = err(Math.exp(m1)), x2 = err(Math.exp(m2));
+    for (const t of [x1, x2]) if (Math.abs(t.e) < Math.abs(best.e)) best = t;
+    if (Math.abs(x1.e) < Math.abs(x2.e)) hi = m2; else lo = m1;
+  }
+  return { ...best.r, v2: best.v2, err2: best.e, free, factor: best.x };
+}
+
+/**
+ * Tři podmínky: hlavní objem (b), objem při nižší kótě (a, fitBathymetry2) a plocha při
+ * nižší kótě (hloubka u hráze Dd v rozsahu o.DdMin–1 × o.Dd, zlatý řez).
+ */
+export function fitBathymetry3(f, o) {
+  if (!o.area3 || !(o.target3 > 0) || !(o.Dd > 0)) return fitBathymetry2(f, o);
+  const run = (k) => {
+    const r = fitBathymetry2(f, { iters: 26, coarse: 7, golden: 6, ...o, Dd: o.Dd * k, free: o.volume2 ? 'a' : null });
+    return { r, e: o.area3(r.depth) / o.target3 - 1, k };
+  };
+  let best = null;
+  const K = [0.35, 0.55, 0.75, 1].filter((k) => k >= (o.DdMin ?? 0.3));
+  for (const k of K) { const x = run(k); if (!best || Math.abs(x.e) + Math.abs(x.r.err2 ?? 0) < Math.abs(best.e) + Math.abs(best.r.err2 ?? 0)) best = x; }
+  let lo = Math.max(K[0] - 0.05, best.k - 0.2), hi = Math.min(1, best.k + 0.2);
+  for (let it = 0; it < 4; it++) {
+    const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618;
+    const x1 = run(m1), x2 = run(m2);
+    const c = (x) => Math.abs(x.e) + Math.abs(x.r.err2 ?? 0);
+    for (const x of [x1, x2]) if (c(x) < c(best)) best = x;
+    if (c(x1) < c(x2)) hi = m2; else lo = m1;
+  }
+  return { ...best.r, err3: best.e, factor: best.k };
 }

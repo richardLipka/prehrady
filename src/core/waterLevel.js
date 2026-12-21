@@ -14,6 +14,12 @@
 // odlišit (oba navazují na okraj polygonu); polygon ZABAGED je vodní plocha, takže se
 // berou jako voda a tvar pod hladinou dotvoří syntetické dno kalibrované na objem.
 //
+// Vyvýšené bloky a obnažené dno ale odlišit lze podle tvaru: hladina jiného snímkového
+// bloku je vodorovná (výška nezávisí na vzdálenosti od vody), obnažené dno vypuštěné
+// nádrže (Skalka, Plumlov) stoupá od vody ke břehu. Souvislé oblasti víc než tol nad
+// hladinou, jejichž výška roste se vzdáleností od vody (korelace > 0,5, nárůst > 1 m),
+// zůstanou skutečným terénem – zarovnáním by vznikl objem, který v nádrži není.
+//
 // Dlouhé nádrže jsou v ZABAGED rozdělené na víc polygonů (Orlík) a vzdálená část může
 // být skenovaná při jiné hladině. Zátopa, která „přeteče“ už na hladině skenování,
 // proto nemůže znamenat skutečný přeliv: zarovná se i polygon v místě přelivu.
@@ -62,11 +68,59 @@ export function flattenWater(z, inside, o = {}) {
   zz.sort((a, b) => a - b);
   const q = (p) => zz[Math.min(zz.length - 1, Math.floor(zz.length * p))];
   const zs = o.zs ?? q(0.5), spread = q(0.95) - q(0.05);
-  let n = 0, low = 0, high = 0;
+  const bed = W && o.keepBed !== false ? exposedBed(z, sel, W, zs, tol, { barrier: o.barrier, seed: o.seed }) : null;
+  let n = 0, low = 0, high = 0, kept = 0;
   for (let i = 0; i < N; i++) {
     if (!sel[i]) continue;
+    if (bed && bed[i]) { kept++; continue; }
     depth[i] = 1e-3; n++;
     if (z[i] < zs - tol) low++; else if (z[i] > zs + tol) high++;
   }
-  return { zs, spread, depth, n, low, high };
+  return { zs, spread, depth, n, low, high, bed: kept };
+}
+
+/**
+ * Obnažené dno: souvislé oblasti (4-okolí) buněk víc než tol nad hladinou, jejichž výška
+ * stoupá se vzdáleností od vody. Vrací masku buněk, které se nezarovnají, nebo null.
+ */
+export function exposedBed(z, sel, W, zs, tol = 1, o = {}) {
+  const N = z.length, H = N / W;
+  const hi = (i) => sel[i] && z[i] > zs + tol;
+  // vzdálenost od vody (buňky polygonu do tol nad hladinou), BFS po buňkách
+  const dist = new Float32Array(N).fill(Infinity), q = new Int32Array(N);
+  let qh = 0, qt = 0;
+  for (let i = 0; i < N; i++) if (sel[i] && !(z[i] > zs + tol)) { dist[i] = 0; q[qt++] = i; }
+  if (!qt) return null;
+  while (qh < qt) {
+    const i = q[qh++], c = i % W;
+    const nb = [c > 0 ? i - 1 : -1, c < W - 1 ? i + 1 : -1, i - W, i + W];
+    for (const j of nb) if (j >= 0 && j < N && sel[j] && dist[j] === Infinity) { dist[j] = dist[i] + 1; q[qt++] = j; }
+  }
+  const out = new Uint8Array(N), comp = new Int32Array(N).fill(-1);
+  let any = false;
+  for (let s0 = 0; s0 < N; s0++) {
+    if (!hi(s0) || comp[s0] >= 0) continue;
+    const cells = [s0]; comp[s0] = s0;
+    for (let k = 0; k < cells.length; k++) {
+      const i = cells[k], c = i % W;
+      for (const j of [c > 0 ? i - 1 : -1, c < W - 1 ? i + 1 : -1, i - W, i + W]) if (j >= 0 && j < N && comp[j] < 0 && hi(j)) { comp[j] = s0; cells.push(j); }
+    }
+    if (cells.length < 20) continue; // jednotlivé výkyvy šumu
+    // oblast se semínkem nádrže (u hráze) není obnažené dno
+    if (o.seed != null && cells.includes(o.seed)) continue;
+    // korelace výšky se vzdáleností od vody
+    let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    for (const i of cells) {
+      const x = dist[i], y = z[i];
+      if (!isFinite(x) || !isFinite(y)) continue;
+      n++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+    }
+    if (n < 20) continue;
+    const vx = sxx - sx * sx / n, vy = syy - sy * sy / n, cxy = sxy - sx * sy / n;
+    const r = vx > 0 && vy > 0 ? cxy / Math.sqrt(vx * vy) : 0;
+    const rise = vx > 0 ? (cxy / vx) * (Math.max(...cells.map((i) => (isFinite(dist[i]) ? dist[i] : 0))) - 1) : 0;
+    if (r > 0.5 && rise > 1) { any = true; for (const i of cells) out[i] = 1; }
+  }
+  void H;
+  return any ? out : null;
 }

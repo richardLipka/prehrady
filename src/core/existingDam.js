@@ -7,10 +7,11 @@
 import { queryLayer } from '../data/cuzkVector.js';
 import { computeReservoirAuto } from './autoReservoir.js';
 import { atLevel } from './reservoir.js';
-import { samplePolyline, fillPolygon } from './rasterize.js';
+import { samplePolyline, fillPolygon, rasterizePolyline } from './rasterize.js';
 import { Grid } from './grid.js';
 import { flattenWater } from './waterLevel.js';
-import { shapeFields, fitBathymetry } from './bathymetry.js';
+import { a05Reference } from './a05.js';
+import { shapeFields, fitBathymetry, fitBathymetry2, fitBathymetry3, riverShape, drainShape } from './bathymetry.js';
 import { pickWaterBody, damFromWaterBody, sameName, ringArea } from './damFromWater.js';
 
 const f2 = (v, d = 2) => v.toLocaleString('cs-CZ', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -78,6 +79,17 @@ function ringDike(rings, top, res = 5) {
   return { grid: g, zs: 0, raise: true };
 }
 
+/** Kruhová „zátka“ (terén zvednutý na kótu top) – uzavření hrazeného přelivu. */
+function discDike([x, y], rad, top, res = 5) {
+  const W = Math.ceil(2 * rad / res) + 1;
+  const g = new Grid({ width: W, height: W, xmin: x - rad - res / 2, ymax: y + rad + res / 2, res, data: new Float32Array(W * W) });
+  for (let r = 0; r < W; r++) for (let c = 0; c < W; c++) {
+    const [cx, cy] = g.center(r * W + c);
+    if (Math.hypot(cx - x, cy - y) <= rad) g.data[r * W + c] = top;
+  }
+  return { grid: g, zs: 0, raise: true };
+}
+
 /** Prodlouží linii o ext metrů na obou koncích (zavázání do svahů). */
 export function extendLine(p, ext = 30) {
   const e = (u, v) => { const L = Math.hypot(u[0] - v[0], u[1] - v[1]) || 1; return [u[0] + (u[0] - v[0]) / L * ext, u[1] + (u[1] - v[1]) / L * ext]; };
@@ -86,18 +98,7 @@ export function extendLine(p, ext = 30) {
 
 /** Referenční hladina a objem z údajů A05 (mil. m³ → m³). */
 export function referenceVolume(n) {
-  const sum = n.obj_stal != null && n.obj_zas != null ? n.obj_stal + n.obj_zas : null;
-  // A05 u části nádrží uvádí v zásobním prostoru, nebo ve stálém nadržení, už celý objem
-  // (rovná se celkovému) – součet by objem zdvojil, platí celkový objem. Jiné rozpory
-  // (např. stálé nadržení větší než celkový objem) nejsou jednoznačné – ponechá se součet.
-  const c = n.obj_celk, eq = (v) => Math.abs(v - c) <= 0.02 * c;
-  const consistent = sum != null && !(c && n.obj_stal > 0 && n.obj_zas > 0 && sum > 1.1 * c && (eq(n.obj_zas) || eq(n.obj_stal)));
-  if (n.kota_zas && consistent) return { level: n.kota_zas, volume: sum * 1e6, what: 'stálé nadržení + zásobní prostor' };
-  const lvl = Math.max(n.kota_ovl ?? 0, n.kota_zas ?? 0);
-  if (sum != null && !consistent && lvl) return { level: lvl, volume: n.obj_celk * 1e6, what: 'celkový objem (údaje A05 o prostorech si odporují)' };
-  if (n.kota_stal && n.obj_stal) return { level: n.kota_stal, volume: n.obj_stal * 1e6, what: 'stálé nadržení' };
-  if (n.obj_celk && lvl) return { level: lvl, volume: n.obj_celk * 1e6, what: 'celkový objem' };
-  return null;
+  return a05Reference(n).ref;
 }
 
 /**
@@ -128,7 +129,8 @@ export async function prepareExistingDam(dem, n, o = {}) {
   const warnings = [];
   dem.patches = [];
   const vq = o.vector ?? queryLayer;
-  let ref = referenceVolume(n);
+  let A05 = a05Reference(n);
+  let ref = A05.ref;
   if (!ref) throw new Error('U nádrže chybí kóty nebo objemy v DIBAVOD A05.');
 
   // 1. osa hráze
@@ -249,14 +251,20 @@ export async function prepareExistingDam(dem, n, o = {}) {
     const inside = new Uint8Array(pg.width * pg.height);
     fillPolygon(pg, resPoly, (i) => { inside[i] = 1; });
     // pás kolem osy hráze (koruna a líce) se nezarovná – polygon přes hráz často přesahuje
-    const fw = flattenWater(pg.data, inside, { barrier: damBand(pg, line), width: pg.width, seed: pg.indexOf(seedXY[0], seedXY[1]) });
+    // obnažené dno hledá jen u nádrže snímkované při hladině aspoň 2 m pod kótou zásobního
+    // prostoru (u plné nádrže stoupá k břehu jen interpolace DMR přes vodu)
+    const full = n.kota_zas || n.kota_ovl || null;
+    const zMed = (() => { const v = []; for (let i = 0; i < inside.length; i++) if (inside[i] && isFinite(pg.data[i])) v.push(pg.data[i]); v.sort((a, b) => a - b); return v[v.length >> 1]; })();
+    const keepBed = full != null && zMed < full - 2;
+    const fw = flattenWater(pg.data, inside, { barrier: damBand(pg, line), width: pg.width, seed: pg.indexOf(seedXY[0], seedXY[1]), keepBed });
     if (fw.n > 20) {
       zs = fw.zs;
       const cell = pg.res * pg.res / 1e4;
-      if (fw.spread > 1) {
+      if (fw.spread > 1 || fw.bed) {
         const parts = [];
         if (fw.low) parts.push(`${f2(fw.low * cell, 1)} ha víc než 1 m pod ní zvednuto`);
         if (fw.high) parts.push(`${f2(fw.high * cell, 1)} ha víc než 1 m nad ní sníženo`);
+        if (fw.bed) parts.push(`${f2(fw.bed * cell, 1)} ha obnaženého dna (stoupá od vody ke břehu) ponecháno jako terén`);
         warnings.push(`Hladina nádrže v DMR není plochá (rozptyl ${f2(fw.spread, 1)} m) – vodní plocha ZABAGED zarovnána na ${f2(zs, 2)} m n. m.${parts.length ? ` (${parts.join('; ')})` : ''}.`);
       }
       flat = { grid: new Grid({ width: pg.width, height: pg.height, xmin: pg.xmin, ymax: pg.ymax, res: pg.res, data: fw.depth }), zs, set: true };
@@ -268,7 +276,11 @@ export async function prepareExistingDam(dem, n, o = {}) {
   // hladinou a kótou nad vodní plochou by měla víc): objem A05 patří k běžné hladině.
   if (resPoly) {
     const layer = Math.abs(ringArea(resPoly[0])) * (ref.level - zs);
-    if (ref.level > zs + 0.3 && layer > 1.2 * ref.volume) {
+    const low = a05Reference(n, zs, Math.abs(ringArea(resPoly[0])));
+    if (low.ref && low.ref.level < ref.level - 0.05) {
+      warnings.push(`Objem A05 ${f2(ref.volume / 1e6, 2)} mil. m³ nemůže odpovídat kótě ${f2(ref.level, 2)} m n. m. (vrstva nad hladinou v DMR by sama měla ${f2(layer / 1e6, 2)} mil. m³) – nádrž byla snímkována při nízké hladině, kalibrace na ${low.ref.what} při ${f2(low.ref.level, 2)} m n. m.`);
+      A05 = low; ref = low.ref;
+    } else if (ref.level > zs + 0.3 && layer > 1.2 * ref.volume) {
       warnings.push(`Objem A05 ${f2(ref.volume / 1e6, 2)} mil. m³ nemůže odpovídat kótě ${f2(ref.level, 2)} m n. m. (vrstva nad hladinou v DMR by sama měla ${f2(layer / 1e6, 2)} mil. m³) – objem vztažen k hladině v DMR ${f2(zs, 2)} m n. m.`);
       ref = { ...ref, level: zs, what: `${ref.what} při hladině v DMR` };
     }
@@ -276,7 +288,14 @@ export async function prepareExistingDam(dem, n, o = {}) {
 
   // koruna hráze z DMR (80. percentil po ose bez prodloužení)
   const crestZ = samplePolyline(axis, 2).map((p) => probe.sample(p.x, p.y)).filter(isFinite).sort((a, b) => a - b);
-  const crest = crestZ[Math.floor(crestZ.length * 0.8)] ?? (n.kota_ovl ?? ref.level) + 1.5;
+  let crest = crestZ[Math.floor(crestZ.length * 0.8)] ?? (n.kota_ovl ?? ref.level) + 1.5;
+  // koruna z DMR pod kótou A05: osa ZABAGED vede po přelivu / vodě nebo DMR korunu
+  // nezachytil (pilířová hráz, most) – koruna aspoň 0,5 m nad nejvyšší kótou A05
+  const kTop = Math.max(n.kota_zas || 0, n.kota_ovl || 0);
+  if (kTop && crest < kTop + 0.3) {
+    warnings.push(`Koruna hráze v DMR (${f2(crest, 2)} m n. m.) není nad kótou A05 ${f2(kTop, 2)} m n. m. – osa vede přes přeliv nebo vodu; koruna uvažována ${f2(kTop + 0.5, 2)} m n. m.`);
+    crest = kTop + 0.5;
+  }
   const zBed = n.vyska_hraze ? crest - n.vyska_hraze : null;
 
   // 3. zátopa nad plochou hladinou → maska vodní plochy
@@ -334,6 +353,19 @@ export async function prepareExistingDam(dem, n, o = {}) {
         : `Okolí vodní plochy leží jen těsně nad hladinou (při ${f2(ref.level, 2)} m n. m. by se voda rozlila na ${f2(aRef / 1e4, 1)} ha) – po obvodu rybníka doplněny nízké hráze, které DMR nezachytí.`);
     }
   }
+  // Přeliv u hráze pod kótou A05: hrazený bezpečnostní přeliv (stavidla DMR nezachytí) –
+  // přeliv se v místě odtoku uzavře a zátopa přepočte (nejvýš 5×)
+  const gates = [];
+  for (let k = 0; k < 5 && kTop && r1.spill && r1.spill.level < Math.min(kTop, crest) - 0.05; k++) {
+    let dAx = Infinity;
+    for (const p of samplePolyline(line, 2)) dAx = Math.min(dAx, Math.hypot(p.x - r1.spill.xy[0], p.y - r1.spill.xy[1]));
+    if (dAx > 300) break;
+    gates.push(discDike(r1.spill.xy, 40, crest));
+    dem.patches = [...dem.patches, gates[gates.length - 1]];
+    st('uzavírám hrazený přeliv…');
+    r1 = await computeReservoirAuto(dem, line, { res: 5, crestLevel: Math.max(L1, crest), seedXY, spillBelow: zs - 3, spillIgnoreRadius: 30, onStatus: o.onStatus });
+  }
+  if (gates.length) warnings.push(`Voda v DMR odtékala u hráze pod kótou A05 ${f2(kTop, 2)} m n. m. (hrazený bezpečnostní přeliv) – přeliv uzavřen ${gates.length}× do koruny.`);
   const g1 = r1.grid, z1 = g1.data;
   // Přeliv v DMR (bezpečnostní přeliv, nízké místo v koruně): hladinu dál omezuje jeho
   // kóta – jinak by zátopa nad vyhloubeným dnem tekla přelivem do údolí pod hrází.
@@ -415,27 +447,77 @@ export async function prepareExistingDam(dem, n, o = {}) {
 
   // 4. tvar dna a kalibrace na objem při referenční hladině
   st('kalibruji tvar dna na objem nádrže…');
-  const f = shapeFields(mask, W, H, damCells);
+  let f = shapeFields(mask, W, H, damCells);
+  // varianta tvaru dna (o.bathy): shape 'shore' (střed vodní plochy) | 'river' (osa toku
+  // ZABAGED = nejhlubší místo řezu); a: číslo, nebo 'fit' = podle objemu stálého nadržení
+  const bathy = { shape: 'shore', a: 1, ...(n.bathy ?? {}), ...(o.bathy ?? {}) };
+  const maskGrid = new Grid({ width: W, height: H, xmin: g1.xmin + c0 * g1.res, ymax: g1.ymax - rr0 * g1.res, res: g1.res, data: zc });
+  let riverCells = 0;
+  if (bathy.shape === 'river') {
+    try {
+      const [mx0, my0, mx1, my1] = maskGrid.bbox;
+      const fcR = await vq('vodniTok', [mx0, my0, mx1, my1], { fetchFn: o.fetchFn });
+      const river = new Uint8Array(W * H);
+      for (const ft of fcR.features) {
+        const gm = ft.geometry; if (!gm) continue;
+        for (const ln of gm.type === 'LineString' ? [gm.coordinates] : gm.type === 'MultiLineString' ? gm.coordinates : []) {
+          for (const c of rasterizePolyline(maskGrid, ln).cells) if (mask[c]) { river[c] = 1; riverCells++; }
+        }
+      }
+      if (riverCells > 3) f = riverShape(f, mask, W, H, river);
+      else { warnings.push('Osa toku ZABAGED v nádrži nenalezena – příčný tvar dna podle středu vodní plochy.'); bathy.shape = 'shore'; }
+    } catch { warnings.push('Osu toku ZABAGED se nepodařilo načíst – příčný tvar dna podle středu vodní plochy.'); bathy.shape = 'shore'; }
+  }
+  if (bathy.drain !== false) f = drainShape(f, W, H);
   if (f.unreached > 0.2 * nMask) warnings.push('Část vodní plochy nesouvisí s hrází (jiná nádrž nebo zdrž) – dno tam není vyhloubeno.');
   const cellA = g1.res * g1.res;
   const Vflat = atLevel(r1.curve, ref.level).volume;
   if (ref.level > r1.maxLevel + 0.05) warnings.push(`Referenční hladina ${ref.level} m n. m. je nad maximem bez přelivu v DMR (${f2(r1.maxLevel, 2)}) – kalibrace je nejistá.`);
-  const volume = (depth) => {
-    let v = Vflat;
-    for (let i = 0; i < W * H; i++) {
-      if (!depth[i]) continue;
-      v += (Math.max(0, ref.level - Math.min(zc[i], zs - depth[i])) - Math.max(0, ref.level - zc[i])) * cellA;
-    }
-    return v;
+  // objem při hladině L pro dané hloubky: DMR nad hladinou (r1) + vyhloubené dno
+  const volumeAt = (L) => {
+    const base = L <= r1.curve.h[0] ? 0 : atLevel(r1.curve, Math.min(L, r1.maxLevel)).volume;
+    return (depth) => {
+      let v = base;
+      for (let i = 0; i < W * H; i++) {
+        if (!depth[i]) continue;
+        v += (Math.max(0, L - Math.min(zc[i], zs - depth[i])) - Math.max(0, L - zc[i])) * cellA;
+      }
+      return v;
+    };
   };
-  let fit = fitBathymetry(f, { volume, target: ref.volume, Dd: Dd ?? undefined });
+  const volume = volumeAt(ref.level);
+  // druhý objem pro podélný tvar: stálé nadržení (pod hladinou, údaj nezávislý na kalibraci)
+  // spolehlivý objem (a plocha) A05 pod referenční kótou: další podmínka pro tvar dna
+  const below = A05.points.filter((p) => p.level < ref.level - 0.3);
+  const vb = below.filter((p) => p.volumeOk).pop(), ab = below.filter((p) => p.areaOk).pop();
+  const off = vb ? { L: vb.level, V: vb.volume } : null;
+  const areaAt = (L) => {
+    const base = L <= r1.curve.h[0] ? 0 : atLevel(r1.curve, Math.min(L, r1.maxLevel)).area;
+    return (depth) => {
+      let a = base;
+      for (let i = 0; i < W * H; i++) if (depth[i] && zc[i] >= L && zs - depth[i] < L) a += cellA;
+      return a;
+    };
+  };
+  const fitOpt = { volume, target: ref.volume, Dd: Dd ?? undefined, a: typeof bathy.a === 'number' ? bathy.a : 1 };
+  if (bathy.Dd > 0 && Dd) fitOpt.Dd = Dd * bathy.Dd; // uložený poměr hloubky u hráze
+  // volný parametr z objemu stálého nadržení: 'a' (podélný tvar) nebo 'Dd' (hloubka u hráze)
+  // 'fit' = podle objemu, 'fitA' = podle plochy A05 při nižší kótě
+  const freeP = bathy.a === 'fit' || bathy.a === 'fitA' ? 'a' : bathy.Dd === 'fit' || bathy.Dd === 'fitA' ? 'Dd' : null;
+  const byArea = bathy.a === 'fitA' || bathy.Dd === 'fitA';
+  if (freeP && !byArea && off) Object.assign(fitOpt, { volume2: volumeAt(off.L), target2: off.V, free: freeP });
+  if (freeP && byArea && ab) Object.assign(fitOpt, { volume2: areaAt(ab.level), target2: ab.area, free: freeP, DdMin: 0.3 });
+  // objem i plocha při nižší kótě: a z objemu, Dd z plochy
+  const three = bathy.a === 'fit' && bathy.Dd === 'fitA' && off && ab && fitOpt.Dd > 0;
+  if (three) Object.assign(fitOpt, { volume2: volumeAt(off.L), target2: off.V, free: 'a', area3: areaAt(ab.level), target3: ab.area, DdMin: 0.3 });
+  let fit = three ? fitBathymetry3(f, fitOpt) : fitBathymetry2(f, fitOpt);
   if (fit.note) warnings.push(fit.note.charAt(0).toUpperCase() + fit.note.slice(1) + '.');
   const patch = {
     grid: new Grid({ width: W, height: H, xmin: g1.xmin + c0 * g1.res, ymax: g1.ymax - rr0 * g1.res, res: g1.res, data: fit.depth }),
     zs,
   };
   // obvodová hráz až po dnu: vyhloubení navazujících vodních ploch (přítok) ji nesmí prorazit
-  dem.patches = [...(flat ? [flat, ...extraFlats] : []), patch, ...(dike ? [dike] : [])];
+  dem.patches = [...(flat ? [flat, ...extraFlats] : []), patch, ...(dike ? [dike] : []), ...gates];
 
   // místo průlomu: nejhlubší buňka u hráze → nejbližší bod osy
   let deep = -1, dmax = -1;
@@ -453,7 +535,18 @@ export async function prepareExistingDam(dem, n, o = {}) {
   // semínko v nejhlubším místě dna: čára H–A–V pak začíná u dna (ze semínka 100 m od hráze
   // by začínala až v jeho výšce a objem pod ní by byl soustředěn v prvním bodě)
   let deepest = -1;
-  for (let i = 0, dm = 0; i < W * H; i++) if (fit.depth[i] > dm) { dm = fit.depth[i]; deepest = i; }
+  {
+    // ne přímo na ose hráze (buňka hráze nemůže být semínkem) – aspoň 3 buňky od ní
+    const nearDam = new Uint8Array(W * H);
+    for (const c0 of damCells) {
+      const c = c0 % W, rr = (c0 - c) / W;
+      for (let dr = -3; dr <= 3; dr++) for (let dc = -3; dc <= 3; dc++) {
+        const cc = c + dc, r2 = rr + dr;
+        if (cc >= 0 && r2 >= 0 && cc < W && r2 < H) nearDam[r2 * W + cc] = 1;
+      }
+    }
+    for (let i = 0, dm = 0; i < W * H; i++) if (fit.depth[i] > dm && !nearDam[i]) { dm = fit.depth[i]; deepest = i; }
+  }
   const deepXY = deepest >= 0
     ? [patch.grid.xmin + ((deepest % W) + 0.5) * g1.res, patch.grid.ymax - (Math.floor(deepest / W) + 0.5) * g1.res]
     : seedXY;
@@ -461,12 +554,14 @@ export async function prepareExistingDam(dem, n, o = {}) {
   // Objem nad vyhloubeným terénem se od odhadu z první zátopy může mírně lišit (vyhloubení
   // buněk těsně nad referenční hladinou, jiné ořezání oblasti) – jeden opravný krok.
   const v1 = atLevel(r.curve, ref.level).volume;
+  const diag = { v1: v1 / ref.volume, b0: fit.b, v2est: fit.v2 ?? null, res: r.grid.res, resFit: g1.res };
   if (Math.abs(v1 / ref.volume - 1) > 0.02) {
     st('upřesňuji kalibraci dna…');
-    fit = fitBathymetry(f, { volume, target: ref.volume * ref.volume / v1, Dd: fit.Dd });
+    fit = fitBathymetry(f, { volume, target: ref.volume * ref.volume / v1, Dd: fit.Dd, a: fit.a });
     patch.grid.data.set(fit.depth);
     r = await computeReservoirAuto(dem, line, { res: 5, crestLevel: top, seedXY: deepXY, spillBelow: zs - fit.Dd - 2, onStatus: o.onStatus });
   }
+  diag.b1 = fit.b;
   bed = zs - fit.Dd;
   r.zFoot = bed;
   r.footXY = footXY;
@@ -486,7 +581,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
   if (zas && offA && zas.area > 1.5 * offA) warnings.push(`Zatopená plocha modelu ${f2(zas.area / 1e4, 1)} ha je výrazně větší než ${offSrc === 'A05' ? 'oficiální' : 'vodní plocha ZABAGED'} ${f2(offA / 1e4, 1)} ha – výsledek je nespolehlivý (zkontrolujte DMR a přeliv).`);
   r.existing = {
     id: n.id, nazev: n.nazev, tok: n.tok, typ_hraze: n.typ_hraze, vyska_hraze: n.vyska_hraze,
-    zs, crest, bed, ref, fit: { Dd: fit.Dd, a: fit.a, b: fit.b, note: fit.note },
+    bathySource: !!(n.bathy || o.bathy), zs, crest, bed, ref, a05: { hyp: A05.hyp, notes: A05.notes, points: A05.points }, fit: { Dd: fit.Dd, a: fit.a, b: fit.b, note: fit.note, shape: bathy.shape, riverCells, err2: fit.err2 ?? null, diag, DdFactor: Dd ? fit.Dd / Dd : null },
     modelVolumeRef: atRef.volume, modelAreaZas: zas?.area, officialAreaZas: offA, officialAreaSrc: offSrc,
     maskArea: nMask * cellA, lmax: f.lmax * g1.res, warnings, scanSpill: r1.spill,
     official: {

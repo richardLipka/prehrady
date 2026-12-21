@@ -287,6 +287,9 @@ použít místo modelu.
 bezpečnosti vodních děl při povodních) – výsledkem jsou mapy rozlivu, hloubek a časů příchodu
 vlny, tedy přesně výstupy této aplikace (zde jen orientačně).
 
+
+Dávkové ověření všech 141 nádrží, výklad údajů A05, odvodnitelné dno podle osy toku a zbývající anomálie popisuje [06-davkove-zpracovani-nadrzi.md](06-davkove-zpracovani-nadrzi.md).
+
 ## 5. Literatura
 
 Seznam se generuje ze `src/web/refs.js` (`node tools/gen-literatura.mjs`); stejný seznam ukazuje aplikace v dialogu „O aplikaci → Literatura“.

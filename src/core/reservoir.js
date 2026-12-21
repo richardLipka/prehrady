@@ -26,7 +26,9 @@ const DAM = 2, SEEN = 1;
  * @param {number[]} seeds indexy buněk
  * @param {object} o
  * @param {number} o.limit maximální zkoumaná hladina
- * @param {number} o.spillBelow přeliv = dosažení buňky s z < spillBelow
+ * @param {number} o.spillBelow přeliv = dosažení buňky s z < spillBelow, z níž oblast pod
+ *   spillBelow vede na okraj dat (údolí pod hrází, jiné povodí). Uzavřená prohlubeň (lom,
+ *   tůň, blok DMR skenovaný při nižší hladině) přeliv není – voda ji zaplaví.
  * @param {boolean} [o.stopAtSpill=true]
  * @param {Float32Array} [o.levels] výstupní pole úrovní (NaN = nedosaženo)
  */
@@ -43,6 +45,31 @@ export function priorityFlood(grid, state, seeds, o) {
     heap.push(z[s], s);
   }
   const DC = [-1, 0, 1, -1, 1, -1, 0, 1], DR = [-1, -1, -1, 0, 0, 1, 1, 1];
+  // uzavřené prohlubně pod spillBelow: oblast (8-okolí, bez hráze) nedosáhne okraje ani NaN
+  let pitOk = null;
+  const pitCap = Math.max(1e5, (W * H) >> 2);
+  const closedPit = (c0) => {
+    const reg = [c0], mark = new Set([c0]);
+    for (let k = 0; k < reg.length; k++) {
+      const c = reg[k], col = c % W, row = (c - col) / W;
+      for (let q = 0; q < 8; q++) {
+        const cc = col + DC[q], rr = row + DR[q];
+        if (cc < 0 || rr < 0 || cc >= W || rr >= H) return false;
+        const nb = rr * W + cc;
+        if (mark.has(nb) || state[nb] === DAM) continue;
+        const zn = z[nb];
+        if (zn !== zn) return false;
+        if (zn < o.spillBelow) {
+          if (reg.length >= pitCap) return false;
+          mark.add(nb); reg.push(nb);
+        }
+      }
+    }
+    pitOk ??= new Uint8Array(W * H);
+    for (const c of reg) pitOk[c] = 1;
+    o.pits && o.pits.push({ cell: c0, cells: reg.length });
+    return true;
+  };
   while (heap.size) {
     const c = heap.pop();
     const L = heap.lastKey;
@@ -50,7 +77,7 @@ export function priorityFlood(grid, state, seeds, o) {
     if (n === order.length) { const t = new Int32Array(n * 2); t.set(order); order = t; }
     order[n++] = c;
     if (levels) levels[c] = L;
-    if (!spill && z[c] < o.spillBelow && !(o.spillIgnore && o.spillIgnore[c])) {
+    if (!spill && z[c] < o.spillBelow && !(o.spillIgnore && o.spillIgnore[c]) && !(pitOk && pitOk[c]) && !closedPit(c)) {
       spill = { level: L, cell: c };
       if (o.stopAtSpill !== false) break;
     }

@@ -212,7 +212,9 @@ a dno chybí. Bez dna by 2D model pracoval jen s vodou nad touto hladinou.
 (`src/core/bathymetry.js`, `src/core/existingDam.js`):
 1. osa hráze ze ZABAGED u souřadnic nádrže z A05, vodní plocha ze ZABAGED (polygon u hráze,
    jehož hladina v DMR leží v rozsahu kót nádrže – vylučuje řeku pod hrází);
-2. polygon hladiny se v DMR „zarovná“ na medián hladiny `zs` (odstraní interpolační hřbety);
+2. polygon hladiny se v DMR zarovná **přesně** na medián hladiny `zs` – nahoru i dolů
+   (`src/core/waterLevel.js`, viz „Rovinnost hladiny“ níže); pás ±15 m kolem osy hráze
+   a část polygonu za hrází se nemění;
 3. zátopa nad DMR do `zs + 2 m` → maska vodní plochy (jen souvislá část s hrází);
 4. hloubka `d = Dd·(1 − ℓ/ℓmax)^a·min(1, δ/W(ℓ))^b`, kde ℓ je geodetická vzdálenost od hráze
    uvnitř vodní plochy, δ vzdálenost od břehu, W(ℓ) polovina šířky v daném příčném pásu,
@@ -243,6 +245,38 @@ prostoru; plocha při téže kótě a objem při kótě ovladatelného retenčn�
 | Bedřichov | zděná tížná | 37,1 / 37,4 ha (−0,7 %) | 1,98 / 1,98 (−0,1 %) |
 | Souš | zemní | 64,9 / 68,0 ha (−4,6 %) | 6,36 / 6,35 (+0,2 %) |
 | Mšeno | zděná tížná | 27,5 / 34,8 ha (**−21 %**) | – |
+
+| Orlík | betonová tížná | 2453,6 / 2468,2 ha (−0,6 %) | 715,2 / 716,5 (−0,2 %) |
+| Slapy | betonová tížná | 1310,2 / 1162,6 ha (+12,7 %; polygon ZABAGED 1303 ha) | – |
+| Rozkoš | zemní | 861,1 / 893 ha (−3,6 %) | – |
+| Lipno I | zemní | 4721,2 / 4774,7 ha (−1,1 %) | – |
+| Lipno II | zemní / betonová | 38,8 / 45 ha (−13,9 %) | – |
+
+**Rovinnost hladiny** (`node tools/check-flat.mjs 5 <nádrže>` – percentily DMR v polygonu
+vodní plochy podle vzdálenosti od břehu a podél nádrže). Plochá je hladina jen u části nádrží
+(Lipno I, Žlutice: ±0,1–0,2 m). Jinde DMR obsahuje:
+- šum a interpolaci přes vodu (Pastviny ±0,9 m i v DMR 5G 2 m);
+- **mozaiku snímkových bloků z různých dnů** s jinou hladinou (Orlík 348,2 / 349,8 / 344,5 m,
+  Rozkoš 276,4 / 278,2 m);
+- obnažený břeh, kde polygon ZABAGED vymezuje vodu při vyšší hladině než při skenování
+  (Rozkoš, okraj o 2–3 m výš).
+
+Chyby, které to v modelu způsobilo, a jejich oprava:
+- zarovnání jen snižovalo (`min(z, zs)`), takže bloky s nižší hladinou zůstaly a zátopa je
+  brala jako přeliv pod nádrž (z < zs − 3 m) → max. hladina = hladina skenování;
+- polygon ZABAGED přesahuje přes těleso hráze (Orlík, Slapy) a zarovnání vyřízlo zářez
+  v koruně; na hrubé síti (10–20 m) navíc leží osa hráze ZABAGED kousek pod korunou
+  a vzdušní líc před osou vypadal jako přeliv → pás kolem osy se nezarovná a prohlubně
+  do 30 m od osy přeliv nehlásí;
+- dlouhé nádrže jsou v ZABAGED rozdělené na víc polygonů → přeliv už na hladině skenování
+  nemůže být skutečný, zarovná se i polygon v místě přelivu a výpočet se zopakuje;
+- na hrubé mřížce smíšené buňky břehu převzorkované z níže položené vody → buňky do jedné
+  buňky od zarovnané vody, které leží pod hladinou, se zvednou na hladinu;
+- výběr polygonu (Lipno II) bral tok pod hrází, protože kontroloval jen výšku u hráze →
+  medián celého polygonu musí ležet v rozsahu kót nádrže.
+
+Před opravou: Orlík plocha −79 % a dno 296 m pod hladinou, Slapy −99 %, Lipno II hladina
+457 m místo 562 m; ostatní nádrže beze změny (rozdíly do 1,5 p. b.).
 
 Celkový objem tedy sedí; **rozložení vody v nádrži (a tím tvar hydrogramu v první fázi) je
 odhad** – kde je k dispozici čára objemů z manipulačního řádu nebo batymetrie, je třeba ji

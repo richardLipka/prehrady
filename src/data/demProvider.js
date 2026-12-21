@@ -186,20 +186,36 @@ export class DemProvider {
   }
 }
 
-/** Vyhloubí dno podle záplaty (hloubky pod hladinou zs), vzorkuje středy buněk. */
-export function applyPatch(grid, { grid: pg, zs, raise }) {
+/**
+ * Vyhloubí dno podle záplaty (hloubky pod hladinou zs), vzorkuje středy buněk.
+ * set: buňky záplaty se nastaví přesně na zs − d (zarovnání vodní hladiny, i nahoru) a
+ * buňky do jedné buňky mřížky od nich, které leží pod zs, se zvednou na zs: na hrubší
+ * mřížce (Orlík 20 m) se jinak smíšené buňky břehu převzorkované z vody skenované při nižší
+ * hladině tvářily jako přeliv. Břeh nad hladinou se nemění, plocha jezera se nezvětší.
+ */
+export function applyPatch(grid, { grid: pg, zs, raise, set }) {
   const [px0, py0, px1, py1] = pg.bbox;
-  const c0 = Math.max(0, Math.floor((px0 - grid.xmin) / grid.res)), c1 = Math.min(grid.width - 1, Math.ceil((px1 - grid.xmin) / grid.res));
-  const r0 = Math.max(0, Math.floor((grid.ymax - py1) / grid.res)), r1 = Math.min(grid.height - 1, Math.ceil((grid.ymax - py0) / grid.res));
+  const pad = set ? grid.res : 0;
+  const c0 = Math.max(0, Math.floor((px0 - pad - grid.xmin) / grid.res)), c1 = Math.min(grid.width - 1, Math.ceil((px1 + pad - grid.xmin) / grid.res));
+  const r0 = Math.max(0, Math.floor((grid.ymax - py1 - pad) / grid.res)), r1 = Math.min(grid.height - 1, Math.ceil((grid.ymax - py0 + pad) / grid.res));
+  const k = set ? Math.ceil(grid.res / pg.res) : 0;
   for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
     const x = grid.xmin + (c + 0.5) * grid.res, y = grid.ymax - (r + 0.5) * grid.res;
+    const i = r * grid.width + c;
     const j = pg.indexOf(x, y);
-    if (j < 0) continue;
-    const d = pg.data[j];
+    const d = j >= 0 ? pg.data[j] : 0;
     if (d > 0) {
-      const i = r * grid.width + c;
       // raise: data = kóta, na kterou se terén zvedne (hráze pod rozlišením DMR)
-      grid.data[i] = raise ? Math.max(grid.data[i], d) : Math.min(grid.data[i], zs - d);
+      grid.data[i] = raise ? Math.max(grid.data[i], d) : set ? zs - d : Math.min(grid.data[i], zs - d);
+    } else if (set && !(grid.data[i] >= zs)) {
+      // okolí zarovnané vody (±1 buňka mřížky) pod hladinou → na hladinu
+      const pc = Math.floor((x - pg.xmin) / pg.res), pr = Math.floor((pg.ymax - y) / pg.res);
+      let near = false;
+      for (let dr = -k; dr <= k && !near; dr++) for (let dc = -k; dc <= k; dc++) {
+        const cc = pc + dc, rr = pr + dr;
+        if (cc >= 0 && rr >= 0 && cc < pg.width && rr < pg.height && pg.data[rr * pg.width + cc] > 0) { near = true; break; }
+      }
+      if (near) grid.data[i] = zs;
     }
   }
 }

@@ -9,6 +9,7 @@ import { computeReservoirAuto } from './autoReservoir.js';
 import { atLevel } from './reservoir.js';
 import { samplePolyline, fillPolygon } from './rasterize.js';
 import { Grid } from './grid.js';
+import { flattenWater } from './waterLevel.js';
 import { shapeFields, fitBathymetry } from './bathymetry.js';
 import { pickWaterBody, damFromWaterBody, sameName, ringArea } from './damFromWater.js';
 
@@ -109,6 +110,19 @@ export function referenceVolume(n) {
  * @param {Function} [o.vector] (layer, bbox, opt) → FeatureCollection – předpřipravená data
  *   (staticVector.js); bez něj živý dotaz na ZABAGED
  */
+/** Pás kolem osy hráze (koruna a líce), který se při zarovnání hladiny nemění. */
+function damBand(g, line, rad = Math.max(15, 2 * g.res)) {
+  const band = new Uint8Array(g.width * g.height);
+  for (const p of samplePolyline(line, g.res / 2)) {
+    for (let dy = -rad; dy <= rad; dy += g.res) for (let dx = -rad; dx <= rad; dx += g.res) {
+      if (dx * dx + dy * dy > rad * rad) continue;
+      const j = g.indexOf(p.x + dx, p.y + dy);
+      if (j >= 0) band[j] = 1;
+    }
+  }
+  return band;
+}
+
 export async function prepareExistingDam(dem, n, o = {}) {
   const st = o.onStatus ?? (() => {});
   const warnings = [];
@@ -194,6 +208,19 @@ export async function prepareExistingDam(dem, n, o = {}) {
         zz.sort((p, q) => p - q);
         const zm = zz[Math.floor(zz.length / 2)];
         if (zm < lo || zm > hi) continue;
+        // celý polygon musí ležet v rozsahu kót nádrže – ne tok pod hrází, který k ní jen
+        // přiléhá (Lipno II: polygon Vltavy s mediánem o 100 m níž)
+        let gx0 = Infinity, gy0 = Infinity, gx1 = -Infinity, gy1 = -Infinity;
+        for (const [x, y] of ring) { gx0 = Math.min(gx0, x); gx1 = Math.max(gx1, x); gy0 = Math.min(gy0, y); gy1 = Math.max(gy1, y); }
+        const big = (gx1 - gx0) * (gy1 - gy0) > 4e6;
+        if (big) {
+          const cg = await dem.getGrid([gx0, gy0, gx1, gy1], 20);
+          const za = [];
+          fillPolygon(cg, rings, (i) => { if (isFinite(cg.data[i])) za.push(cg.data[i]); });
+          za.sort((p, q) => p - q);
+          const zmed = za[Math.floor(za.length / 2)];
+          if (za.length && (zmed < lo || zmed > hi)) continue;
+        }
         bestA = A; seedXY = seed; zs = zm; resPoly = rings;
       }
     }
@@ -211,22 +238,28 @@ export async function prepareExistingDam(dem, n, o = {}) {
     if (score < best) { best = score; seedXY = q; zs = mean; }
   }
   if (!seedXY) throw new Error('Hladinu nádrže se v DMR nepodařilo najít.');
-  // DMR na vodní ploše není plochý (interpolace přes vodu, v úzkých údolích i metry) a
-  // vyvýšené pruhy by nádrž rozdělily. Polygon vodní plochy ZABAGED proto „zarovnáme“
-  // na medián DMR v celém polygonu: záplata s nepatrnou hloubkou dá z = min(z, zs).
+  // DMR na vodní ploše není plochý (šum, bloky skenování s různou hladinou, obnažený břeh) –
+  // viz waterLevel.js. Polygon vodní plochy ZABAGED se zarovná na medián DMR: voda přesně
+  // na hladinu, nahoru i dolů (bloky skenování s jinou hladinou, šum).
   let flat = null;
   if (resPoly) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const [x, y] of resPoly[0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
     const pg = await dem.getGrid([x0 - 10, y0 - 10, x1 + 10, y1 + 10], 5);
-    const d = new Float32Array(pg.width * pg.height), zz = [];
-    fillPolygon(pg, resPoly, (i) => { d[i] = 1e-3; if (isFinite(pg.data[i])) zz.push(pg.data[i]); });
-    if (zz.length > 20) {
-      zz.sort((p, q) => p - q);
-      zs = zz[Math.floor(zz.length / 2)];
-      const spread = zz[Math.floor(zz.length * 0.95)] - zz[Math.floor(zz.length * 0.05)];
-      if (spread > 1) warnings.push(`Hladina nádrže v DMR není plochá (rozptyl ${f2(spread, 1)} m) – vodní plocha ZABAGED zarovnána na ${f2(zs, 2)} m n. m.`);
-      flat = { grid: new Grid({ width: pg.width, height: pg.height, xmin: pg.xmin, ymax: pg.ymax, res: pg.res, data: d }), zs };
+    const inside = new Uint8Array(pg.width * pg.height);
+    fillPolygon(pg, resPoly, (i) => { inside[i] = 1; });
+    // pás kolem osy hráze (koruna a líce) se nezarovná – polygon přes hráz často přesahuje
+    const fw = flattenWater(pg.data, inside, { barrier: damBand(pg, line), width: pg.width, seed: pg.indexOf(seedXY[0], seedXY[1]) });
+    if (fw.n > 20) {
+      zs = fw.zs;
+      const cell = pg.res * pg.res / 1e4;
+      if (fw.spread > 1) {
+        const parts = [];
+        if (fw.low) parts.push(`${f2(fw.low * cell, 1)} ha víc než 1 m pod ní zvednuto`);
+        if (fw.high) parts.push(`${f2(fw.high * cell, 1)} ha víc než 1 m nad ní sníženo`);
+        warnings.push(`Hladina nádrže v DMR není plochá (rozptyl ${f2(fw.spread, 1)} m) – vodní plocha ZABAGED zarovnána na ${f2(zs, 2)} m n. m.${parts.length ? ` (${parts.join('; ')})` : ''}.`);
+      }
+      flat = { grid: new Grid({ width: pg.width, height: pg.height, xmin: pg.xmin, ymax: pg.ymax, res: pg.res, data: fw.depth }), zs, set: true };
       dem.patches = [flat];
     }
   }
@@ -250,7 +283,39 @@ export async function prepareExistingDam(dem, n, o = {}) {
   st('zátopa nad hladinou z DMR…');
   const L1 = Math.max(ref.level, zs, n.kota_ovl ?? 0) + 0.5;
   let dike = null;
-  let r1 = await computeReservoirAuto(dem, line, { res: 5, crestLevel: Math.max(L1, crest), seedXY, spillBelow: zs - 3, onStatus: o.onStatus });
+  let r1 = await computeReservoirAuto(dem, line, { res: 5, crestLevel: Math.max(L1, crest), seedXY, spillBelow: zs - 3, spillIgnoreRadius: 30, onStatus: o.onStatus });
+  // Přeliv už na hladině skenování není skutečný: zátopa došla do jiné části nádrže (jiný
+  // polygon ZABAGED, skenovaný při nižší hladině). Zarovnat i ten polygon a zopakovat.
+  const extraFlats = [];
+  for (let k = 0; flat && k < 8 && r1.spill && r1.spill.level <= zs + 0.05; k++) {
+    const [sx, sy] = r1.spill.xy;
+    let wpS;
+    try { wpS = await vq('vodniPlocha', [sx - 15, sy - 15, sx + 15, sy + 15], { fetchFn: o.fetchFn }); } catch { break; }
+    let added = 0;
+    for (const ft of wpS.features) {
+      const gm = ft.geometry; if (!gm) continue;
+      for (const rings of gm.type === 'MultiPolygon' ? gm.coordinates : gm.type === 'Polygon' ? [gm.coordinates] : []) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const [x, y] of rings[0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+        if (sx < x0 - 15 || sx > x1 + 15 || sy < y0 - 15 || sy > y1 + 15) continue;
+        const pg = await dem.getGrid([x0 - 10, y0 - 10, x1 + 10, y1 + 10], 5);
+        const inside = new Uint8Array(pg.width * pg.height);
+        fillPolygon(pg, rings, (i) => { inside[i] = 1; });
+        const fw = flattenWater(pg.data, inside, { barrier: damBand(pg, line), zs });
+        if (!fw.n) continue;
+        extraFlats.push({ grid: new Grid({ width: pg.width, height: pg.height, xmin: pg.xmin, ymax: pg.ymax, res: pg.res, data: fw.depth }), zs, set: true, area: fw.n * pg.res * pg.res, low: fw.low * pg.res * pg.res });
+        added++;
+      }
+    }
+    if (!added) break;
+    dem.patches = [flat, ...extraFlats];
+    st('zarovnávám další části vodní plochy…');
+    r1 = await computeReservoirAuto(dem, line, { res: 5, crestLevel: Math.max(L1, crest), seedXY, spillBelow: zs - 3, spillIgnoreRadius: 30, onStatus: o.onStatus });
+  }
+  if (extraFlats.length) {
+    const A = extraFlats.reduce((t, f) => t + f.area, 0), lowA = extraFlats.reduce((t, f) => t + f.low, 0);
+    warnings.push(`Nádrž je ve vodních plochách ZABAGED rozdělená a část byla skenovaná při jiné hladině – dalších ${extraFlats.length} ploch (${f2(A / 1e4, 0)} ha, z toho ${f2(lowA / 1e4, 0)} ha víc než 1 m pod hladinou) zarovnáno na ${f2(zs, 2)} m n. m.`);
+  }
   // Rybník s osou odvozenou z břehu: okolí bývá jen o decimetry výš než hladina (mokřady,
   // louky) a vodu drží nízké hráze po obvodu, které DMR 5 m nezachytí. Když se voda při
   // referenční hladině rozlije daleko za vodní plochu ZABAGED, doplní se po obvodu polygonu
@@ -263,7 +328,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
       dike = ringDike(resPoly, Math.min(crest, Math.max(ref.level, zs, n.kota_ovl ?? 0) + 0.3));
       dem.patches = [...dem.patches, dike];
       st('doplňuji obvodové hráze rybníka…');
-      r1 = await computeReservoirAuto(dem, line, { res: 5, crestLevel: Math.max(L1, crest), seedXY, spillBelow: zs - 3, onStatus: o.onStatus });
+      r1 = await computeReservoirAuto(dem, line, { res: 5, crestLevel: Math.max(L1, crest), seedXY, spillBelow: zs - 3, spillIgnoreRadius: 30, onStatus: o.onStatus });
       warnings.push(leak && aRef <= 1.3 * polyA
         ? `Voda v DMR odtéká už při ${f2(r1.maxLevel, 2)} m n. m. mimo odvozenou osu hráze – po obvodu rybníka doplněny nízké hráze, které DMR nezachytí.`
         : `Okolí vodní plochy leží jen těsně nad hladinou (při ${f2(ref.level, 2)} m n. m. by se voda rozlila na ${f2(aRef / 1e4, 1)} ha) – po obvodu rybníka doplněny nízké hráze, které DMR nezachytí.`);
@@ -370,7 +435,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
     zs,
   };
   // obvodová hráz až po dnu: vyhloubení navazujících vodních ploch (přítok) ji nesmí prorazit
-  dem.patches = [...(flat ? [flat] : []), patch, ...(dike ? [dike] : [])];
+  dem.patches = [...(flat ? [flat, ...extraFlats] : []), patch, ...(dike ? [dike] : [])];
 
   // místo průlomu: nejhlubší buňka u hráze → nejbližší bod osy
   let deep = -1, dmax = -1;
@@ -416,7 +481,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
     id: n.id, nazev: n.nazev, tok: n.tok, typ_hraze: n.typ_hraze, vyska_hraze: n.vyska_hraze,
     zs, crest, bed, ref, fit: { Dd: fit.Dd, a: fit.a, b: fit.b, note: fit.note },
     modelVolumeRef: atRef.volume, modelAreaZas: zas?.area, officialAreaZas: offA, officialAreaSrc: offSrc,
-    maskArea: nMask * cellA, lmax: f.lmax * g1.res, warnings,
+    maskArea: nMask * cellA, lmax: f.lmax * g1.res, warnings, scanSpill: r1.spill,
     official: { kota_stal: n.kota_stal, kota_zas: n.kota_zas, kota_ovl: n.kota_ovl, obj_stal: n.obj_stal, obj_zas: n.obj_zas, obj_celk: n.obj_celk },
   };
   return { r, damLine: line };

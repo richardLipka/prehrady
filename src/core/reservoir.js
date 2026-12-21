@@ -50,7 +50,7 @@ export function priorityFlood(grid, state, seeds, o) {
     if (n === order.length) { const t = new Int32Array(n * 2); t.set(order); order = t; }
     order[n++] = c;
     if (levels) levels[c] = L;
-    if (!spill && z[c] < o.spillBelow) {
+    if (!spill && z[c] < o.spillBelow && !(o.spillIgnore && o.spillIgnore[c])) {
       spill = { level: L, cell: c };
       if (o.stopAtSpill !== false) break;
     }
@@ -173,7 +173,21 @@ export function computeReservoir(grid, damLine, opt = {}) {
 
   // 4) hlavní šíření až po korunu hráze
   const levels = new Float32Array(N).fill(NaN);
-  const fl = priorityFlood(grid, state, [seed], { limit: crestLevel, spillBelow, levels });
+  // pás u osy hráze: prohlubně těsně před osou (vzdušní líc, když osa ZABAGED neleží přesně
+  // na koruně, hrubá síť) nejsou přeliv – za osu se voda stejně nedostane
+  let spillIgnore = null;
+  if (opt.spillIgnoreRadius > 0) {
+    spillIgnore = new Uint8Array(N);
+    const k = Math.ceil(opt.spillIgnoreRadius / grid.res);
+    for (const c of damCells) {
+      const cc = c % W, rr = (c - cc) / W;
+      for (let dr = -k; dr <= k; dr++) for (let dc = -k; dc <= k; dc++) {
+        const c2 = cc + dc, r2 = rr + dr;
+        if (c2 >= 0 && r2 >= 0 && c2 < W && r2 < H && dr * dr + dc * dc <= k * k) spillIgnore[r2 * W + c2] = 1;
+      }
+    }
+  }
+  const fl = priorityFlood(grid, state, [seed], { limit: crestLevel, spillBelow, levels, spillIgnore });
 
   // maximální využitelná hladina: koruna, přeliv, nebo okraj dat (pak je výsledek neúplný)
   const spillLevel = fl.spill ? fl.spill.level : Infinity;

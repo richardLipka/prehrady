@@ -730,7 +730,8 @@ async function viewDam() {
   const [p, q] = [S.damLine[0], S.damLine.at(-1)], L = Math.hypot(q[0] - p[0], q[1] - p[1]), n = [(p[1] - q[1]) / L, (q[0] - p[0]) / L];
   const wet = (k) => { let c = 0; for (let d = 1; d <= 40; d++) { const j = r.grid.indexOf(x + k * d * r.grid.res * n[0], y + k * d * r.grid.res * n[1]); if (j >= 0 && r.levels[j] <= S.level) c++; } return c; };
   const k = wet(1) > wet(-1) ? -1 : 1;
-  V3.view.lookAt([x, y, (r.zFoot + r.crestLevel) / 2], [k * n[0], k * n[1]], Math.max(60, s1 - s0));
+  // vejít se má koruna i šířka v patě: val v úzkém údolí je po proudu delší než v koruně
+  V3.view.lookAt([x, y, (r.zFoot + r.crestLevel) / 2], [k * n[0], k * n[1]], Math.max(60, s1 - s0, r.dam.body?.base ?? 0));
 }
 function setExaggeration(x) { V3.view?.setExaggeration(x); }
 

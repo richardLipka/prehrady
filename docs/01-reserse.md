@@ -486,7 +486,9 @@ korunu o 1,7 m širší, než mají.
 
 kde `S` = 2,4 je hustota betonu vůči vodě, `C` součinitel vztlaku a `μ` součinitel tření. Pro
 y = 30 m, C = 1 a μ = 0,75 vychází 25,4 a 28,6 m, tedy 0,85 a 0,95 výšky. Drenáž základu vztlak
-snižuje a vzdušní líce se v praxi navrhují ve sklonu 0,7–0,8 m na metr výšky; model bere 0,8.
+snižuje a vzdušní líce se v praxi navrhují ve sklonu 0,7–0,8 m na metr výšky (tamtéž); model bere
+0,8. Pro korunu se uvádí 14 % výšky vody
+([Palaka, přednáška, snímek 33](https://www.slideshare.net/slideshow/gravity-dam-79855030/79855030)).
 
 **Klenba** přenáší tlak vody do boků údolí. Tloušťka plyne z rovnováhy prstence pod tlakem
 („kotlový vzorec“, AAiT): `t = γ·y·r/σ`, kde `r` je poloměr oblouku a `σ` dovolené namáhání

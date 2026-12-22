@@ -246,6 +246,7 @@ dialog.about .tabs { max-width: 420px; }
 .opts label.on { background: var(--accent); color: #fff; }
 .opts label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .opts label:has(input:disabled) { opacity: .55; cursor: default; }
+.grid2.first-wide > :first-child { grid-column: 1 / -1; }
 .grid2 .opts label { padding: 4px 6px; }
 .opts input { position: absolute; opacity: 0; width: 0; height: 0; pointer-events: none; }
 .player .opts label, .v3-bar .opts label { padding: 2px 6px; }

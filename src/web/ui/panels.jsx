@@ -422,6 +422,27 @@ export function ImpactsPanel() {
 }
 
 // ================================================================ 4 · přítok a plnění
+/** Verdikt průměrné bilance a z čeho se skládá. */
+function WaterBalance({ b }) {
+  const ls = (q, sign) => `${sign}${fmt(q * 1000, q < 0.01 ? 1 : 0)} l/s`;
+  const enough = b.maxArea === Infinity ? null : b.maxArea / b.fullArea;
+  return (
+    <>
+      {b.fills ? <Warn level="info">{tr('V průměrných letech se nádrž naplní za', 'In average years the reservoir fills in')} <b>≈ {fmt(b.days)} {tr('dní', 'days')}</b>{b.days > 730 && <> ({fmt(b.days / 365.25, 1)} {tr('roku', 'years')})</>}. {enough != null && enough < 100 && tr(`Přítok by udržel ${fmt(enough, 1)}× větší hladinu.`, `The inflow could sustain a water surface ${fmt(enough, 1)}× larger.`)}</Warn>
+        : <Warn>{b.level == null
+          ? tr('Nádrž se v průměru nezačne plnit: přítok nestačí na odtok MZP a ztráty z hladiny.', 'On average the reservoir does not start filling: the inflow does not cover the residual flow and the surface losses.')
+          : <>{tr('Na zvolenou hladinu se nádrž v průměru nenaplní. Ustálí se kolem', 'On average the reservoir does not reach the chosen level. It settles at about')} <b>{fmt(b.level, 1)} {tr('m n. m.', 'm a.s.l.')}</b> ({fmt(b.area / 1e4, 1)} ha, {fmt(b.volume / 1e6, 2)} {tr('mil. m³', 'million m³')}).</>}</Warn>}
+      <Stats rows={[
+        [tr('Přítok po odečtení MZP', 'Inflow after the residual flow'), ls(b.supply, '')],
+        [tr(`Déšť na plnou hladinu (${fmt(b.fullArea / 1e4, 1)} ha)`, `Rain on the full surface (${fmt(b.fullArea / 1e4, 1)} ha)`), ls(b.rain, '+ ')],
+        [tr('Výpar z plné hladiny', 'Evaporation from the full surface'), ls(b.evap, '− ')],
+        [<span title={tr('Přítok počítaný z plochy povodí zahrnuje i odtok z území, které teď bude pod hladinou. Aby se déšť nepočítal dvakrát, odečítá se.', 'The inflow computed from the catchment area includes runoff from the land now under water. It is subtracted so that rain is not counted twice.')}>{tr('Dřívější odtok ze zatopené půdy', 'Former runoff from the flooded land')}</span>, ls(b.land, '− ')],
+        [<b>{tr('Zbývá na plnění', 'Left for filling')}</b>, <b>{ls(Math.abs(b.net), b.net < 0 ? '− ' : '')}</b>],
+      ]} />
+    </>
+  );
+}
+
 export function FillPanel() {
   const ws = useApp((s) => s.ws);
   const wsError = useApp((s) => s.wsError);
@@ -429,7 +450,10 @@ export function FillPanel() {
   const station = useApp((s) => s.params.station);
   const fill = useApp((s) => s.fill);
   const busy = useApp((s) => s.fillBusy);
+  const clim = useApp((s) => s.clim);
+  const rain = useApp((s) => s.params.rain), evap = useApp((s) => s.params.evap);
   const st = analogs[+station];
+  const edited = clim && (+rain !== clim.rain || +evap !== clim.evap);
   return (
     <>
       {wsError ? <Warn>{say(wsError)}</Warn> : !ws ? <p className="hint"><Spinner /> {tr('Hledám povodí a vodoměrné stanice…', 'Looking up the basin and gauging stations…')}</p>
@@ -437,22 +461,31 @@ export function FillPanel() {
           : <p className="hint">{tr('Povodí ČHMÚ', 'ČHMÚ basin')} <b>{ws.chp}</b> ({ws.tok ?? '–'}): {tr('plocha k profilu', 'area at the profile')} ≈ <b>{fmt(ws.area.est, 1)} km²</b> ({fmt(ws.area.min, 1)}–{fmt(ws.area.max, 1)}).</p>}
       <Tributaries />
       <h3>{tr('Plnění nádrže', 'Reservoir filling')}</h3>
-      <div className="grid2">
+      <div className="grid2 first-wide">
         <Field k="station" label={tr('Analogová stanice ČHMÚ', 'ČHMÚ analogue station')} onChange={engine.stationChanged} help={tr('Průtoky se přenesou poměrem ploch povodí. ★ = stanice přímo v povodí nádrže', 'Flows are transferred by the ratio of catchment areas. ★ = station inside the reservoir basin')}>
           {!analogs.length && <option value="0">…</option>}
           {analogs.map((s, i) => <option key={s.id} value={i}>{s.inBasin ? '★ ' : ''}{s.nazev} ({s.tok}), {fmt(s.plocha, 0)} km², {fmt(s.distKm, 0)} km{s.daily ? '' : tr(' – bez denní řady', ' – no daily series')}</option>)}
         </Field>
         <Field k="area" label={tr('Plocha povodí v profilu [km²]', 'Catchment area at the profile [km²]')} type="number" step="0.1" onChange={engine.areaChanged} />
         <Field k="mzp" label={tr('MZP – odtok při plnění [m³/s]', 'Min. residual flow during filling [m³/s]')} type="number" step="0.001" onChange={engine.mzpChanged} help={tr('Minimální zůstatkový průtok pod hrází; výchozí hodnota z Q355', 'Minimum residual flow below the dam; default from Q355')} />
-        <Field k="evap" label={tr('Výpar z hladiny [mm/rok]', 'Evaporation from the surface [mm/yr]')} type="number" step="10" />
+        <Field k="rain" label={tr('Průměrné srážky [mm/rok]', 'Mean precipitation [mm/yr]')} type="number" step="10" placeholder={clim?.rain} onChange={engine.mzpChanged} help={tr('Déšť a sníh, které spadnou přímo na hladinu', 'Rain and snow falling directly on the surface')} />
+        <Field k="evap" label={tr('Výpar z hladiny [mm/rok]', 'Evaporation from the surface [mm/yr]')} type="number" step="10" placeholder={clim?.evap} onChange={engine.mzpChanged} help={tr('Průměrný výpar z volné vodní hladiny', 'Mean evaporation from an open water surface')} />
       </div>
+      {clim && (
+        <p className="hint">
+          {clim.near
+            ? tr(`Odhad pro toto místo z měření ČHMÚ 1991–2020: srážky ${fmt(clim.rain)} mm, výpar ${fmt(clim.evap)} mm za rok (nejbližší stanice ${clim.near[0].name}, ${fmt(clim.near[0].km, 0)} km). Hodnoty můžete přepsat.`, `Estimate for this place from ČHMÚ measurements 1991–2020: precipitation ${fmt(clim.rain)} mm, evaporation ${fmt(clim.evap)} mm per year (nearest station ${clim.near[0].name}, ${fmt(clim.near[0].km, 0)} km). You can overwrite the values.`)
+            : tr('Data ČHMÚ se nenačetla, vyplněn je průměr ČR. Zadejte místní hodnoty, pokud je znáte.', 'The ČHMÚ data did not load, so the Czech average is filled in. Enter local values if you know them.')}
+          {edited && <> <button className="link" onClick={engine.resetClimate}>{tr('Vrátit odhad', 'Restore the estimate')}</button></>}
+        </p>
+      )}
       {fill && (
         <Stats rows={[
           [tr('Qa stanice / v profilu', 'Qa station / at the profile'), `${fmt(fill.qaStation, 3)} / ${fmt(fill.qaSite, 3)} m³/s`],
           [tr('Q355 v profilu', 'Q355 at the profile'), `${fmt(fill.q355, 3)} m³/s`],
-          [tr('Doba plnění z průměru (Qa − MZP)', 'Filling time from the mean (Qa − MRF)'), `${fmt(fill.days)} ${tr('dní', 'days')}`],
         ]} />
       )}
+      {fill?.balance && <WaterBalance b={fill.balance} />}
       <button className="primary" onClick={engine.simulateFill} disabled={!st || busy || st.daily === false}>
         {busy ? <><Spinner /> {tr('Simuluji…', 'Simulating…')}</> : tr('Simulovat plnění z denní řady ČHMÚ', 'Simulate filling from the ČHMÚ daily series')}
       </button>

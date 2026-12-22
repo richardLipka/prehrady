@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { InertialSolver } from '../src/core/inertial.js';
 import { froehlich2008, peakOutflowEstimates, breachHydrograph } from '../src/core/breach.js';
-import { mzp, simulateFilling, fillDaysFromMean } from '../src/core/inflow.js';
+import { mzp, simulateFilling } from '../src/core/inflow.js';
 
 test('2D inertial: zachování hmoty v uzavřené oblasti (protržení na rovině)', () => {
   const W = 200, H = 60, dx = 5;
@@ -185,7 +185,6 @@ test('plnění nádrže a MZP', () => {
   const md = { 330: 0.2, 355: 0.1, 364: 0.05 };
   assert.ok(Math.abs(mzp(md) - 0.15) < 1e-9);
   const q = new Array(2000).fill(1); // 1 m³/s
-  const r = simulateFilling({ q, start: 0, target: 86400 * 100, release: 0, evapMm: 0 });
+  const r = simulateFilling({ q, start: 0, target: 86400 * 100, release: 0 });
   assert.equal(r.days, 100);
-  assert.ok(Math.abs(fillDaysFromMean(86400 * 100, 1) - 100) < 1e-9);
 });

@@ -12,6 +12,7 @@ stahuje **jen okolí řešené hráze**, a to po pevných dlaždicích, které l
 | rozvodnice povodí (ČHMÚ) | `public/data/povodi/<tx>_<ty>.json` | dlaždice 20 × 20 km (EPSG:32633), zjednodušeno DP 15 m, celkem 27 MB / 273 souborů; načte se 1 dlaždice | ~100 kB |
 | vodoměrné stanice | `public/data/stanice.json` | celé (830 stanic, Qa, M-denní průtoky) | 250 kB |
 | denní průtoky | `public/data/prutoky/<stanice>.json` | jen vybraná analogová stanice (1991–2025) | ~100 kB |
+| srážky, teploty, výpar | `public/data/klima.json` | měsíční normály stanic ČHMÚ, celé | 90 kB |
 | existující nádrže | `public/data/nadrze.json` | celé (141 nádrží) | 60 kB |
 
 ## Výpočetní mřížka
@@ -56,7 +57,8 @@ prehrady/
 │  │  ├─ reservoir.js         ★ zátopa (minimax priority-flood), čára H–A–V, přeliv, geometrie hráze
 │  │  ├─ autoReservoir.js     adaptivní zvětšování oblasti a volba rozlišení
 │  │  ├─ impacts.js           zasažené budovy, obyvatelé, plocha v obcích
-│  │  ├─ inflow.js            analogová stanice, MZP, simulace plnění
+│  │  ├─ inflow.js            analogová stanice, MZP, vodní bilance, simulace plnění
+│  │  ├─ climate.js           průměrné srážky a výpar v místě ze stanic ČHMÚ
 │  │  ├─ breach.js            Froehlich 2008, regresní Qmax, hydrogram průlomu (Fread)
 │  │  ├─ inertial.js          2D local-inertial model (LISFLOOD-FP), obálky v, h·v, kulminace
 │  │  ├─ openEdges.js         kudy voda z 2D modelu odtéká: kraj sítě a údolí přes státní hranici
@@ -105,6 +107,7 @@ prehrady/
 ├─ tools/
 │  ├─ download_data.sh        stažení zdrojových dat
 │  ├─ prepare_data.py         raw → public/data (nádrže, stanice, povodí, denní průtoky)
+│  ├─ prepare_klima.py        normály srážek a teplot a výpar stanic ČHMÚ → public/data/klima.json
 │  ├─ analyze.mjs             analýza lokality z příkazové řádky (stejné jádro)
 │  ├─ validate-reservoirs.mjs validace zátopy na existujících nádržích (DIBAVOD A05)
 │  ├─ verify-dam-body.mjs   model tělesa hráze proti skutečným hrázím v DMR 5G (docs/01, 4.6)
@@ -359,7 +362,8 @@ se obnoví (`applyScenario`), viz docs/05.
 4. Dopady: obálka zátopy → RÚIAN budovy + obce → vzorkování hloubek ve footprintu; silnice,
    železnice, mosty a tunely ZABAGED → délka pod hladinou. Po změně hladiny panel upozorní, pro
    kterou hladinu výsledek platí.
-5. Plnění: povodí ČHMÚ v bodě paty → plocha → analogové stanice → denní řada → simulace;
+5. Plnění: povodí ČHMÚ v bodě paty → plocha → analogové stanice; srážky a výpar v místě → průměrná bilance
+   (naplní se, nebo se ustálí na nižší hladině); denní řada → simulace. Výsledek simulace platí jen pro vstupy, ze kterých vznikl;
    paralelně síť DIBAVOD → úsek pod hrází → přítoky, stanice v povodí → mapa a strom toků.
 6. Protržení: worker sestaví 2D úlohu na hrubší mřížce (10–40 m, u velkého dosahu i 80 m) pro
    nádrž + údolí pod hrází až po zvolený dosah (`modelArea`) a kus za ním, posílá snímky hloubek

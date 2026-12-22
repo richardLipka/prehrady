@@ -67,6 +67,9 @@ export const LITERATURE = [
     ['Drbal K., Štěpánková P., Říha J., Dráb A., Satrapa L., Horský M., Friedmannová L. (2023)', ['Metodika tvorby map povodňového nebezpečí a povodňových rizik', 'Metodika tvorby map povodňového nebezpečí a povodňových rizik [Methodology for flood hazard and flood risk mapping]'], ['VÚV TGM pro MŽP, Brno', 'T. G. Masaryk Water Research Institute for the Ministry of the Environment, Brno'], null],
   ]],
   [['Hydrologie, normy a předpisy', 'Hydrology, standards and regulations'], [
+    ['Oudin L. et al. (2005)', 'Which potential evapotranspiration input for a lumped rainfall–runoff model? Part 2', 'Journal of Hydrology 303(1–4), 290–306', '10.1016/j.jhydrol.2004.08.026'],
+    ['Allen R. G., Pereira L. S., Raes D., Smith M. (1998)', 'Crop evapotranspiration: Guidelines for computing crop water requirements', 'FAO Irrigation and Drainage Paper 56', 'https://www.fao.org/4/x0490e/x0490e00.htm'],
+    [['Melišová E., Vizina A., Hanel M., Pavlík P., Šuhájková P. (2021)', 'Melisova E., Vizina A., Hanel M., Pavlik P., Suhajkova P. (2021)'], 'Evaluation of evaporation from water reservoirs in local conditions at Czech Republic', 'Hydrology 8(4), 153', '10.3390/hydrology8040153'],
     ['ČSN 75 1400', ['Hydrologické údaje povrchových vod', 'Hydrologické údaje povrchových vod [Hydrological data on surface waters]'], ['ÚNMZ', 'Czech Office for Standards, Metrology and Testing (ÚNMZ)'], null],
     ['ČSN 75 2410', ['Malé vodní nádrže', 'Malé vodní nádrže [Small water reservoirs]'], ['ÚNMZ', 'Czech Office for Standards, Metrology and Testing (ÚNMZ)'], null],
     ['ČSN 75 2935', ['Posuzování bezpečnosti vodních děl při povodních', 'Posuzování bezpečnosti vodních děl při povodních [Safety assessment of hydraulic structures during floods]'], ['ÚNMZ', 'Czech Office for Standards, Metrology and Testing (ÚNMZ)'], null],

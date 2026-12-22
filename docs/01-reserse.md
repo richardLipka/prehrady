@@ -33,6 +33,7 @@ u služeb pro prohlížeč i hlavička CORS).
 |---|---|---|
 | **DIBAVOD** (VÚV TGM) | A01/A02 vodní toky (síť s ID toků), A05 vodní nádrže + **tabulka 186 velkých nádrží s kótami, objemy, plochami a výškou hráze**, A07/A08 povodí IV./III. řádu, A11 povodí vodoměrných stanic, D03 záplavová území Q100, E04 vodoměrné stanice, I01 jezy | ZIP/SHP `https://www.dibavod.cz/data/download/dib_*.zip` (staženo do `data/raw/dibavod`) |
 | **ČHMÚ – otevřená data hydrologie** | metadata ~830 vodoměrných stanic (souřadnice, plocha povodí), **denní průtoky od roku 1919** (`historical/data/daily/H_<stanice>_DQ_<rok>.json`), **M-denní průtoky a Qa** za 1991–2020 (`characteristic/…/CHAR_MDQ_*.json`), N-leté kulminace (`annual_peakflow`), měrné křivky, **Qa pro všechny vodní útvary** (`product/data/characteristic/vodni_utvary_Qa_1991-2020_*.json`) | `https://opendata.chmi.cz/hydrology/` – **bez CORS** → předpřipraveno (`tools/prepare_data.py`) nebo proxy ve `vite.config.js` |
+| **ČHMÚ – otevřená data klimatologie** | měsíční srážky (SRA) a teploty (T) stanic, **denní výpar z výparoměrů** (VY, 55 stanic) | `https://opendata.chmi.cz/meteorology/climate/historical_csv/` → normály 1991–2020 v `public/data/klima.json` (`tools/prepare_klima.py`) |
 | **ČHMÚ – rozvodnice** (`watersheds.gpkg`, 700 MB) | povodí 1.–4. řádu a „4. řádu plus“ (rozdělená i u hrází VD a vodoměrných stanic) s **kumulativní plochou povodí `asum_km2` a odkazem na recipienta** | `…/hydrology/product/data/gis_layer/watersheds.gpkg` (EPSG:32633) → dlaždice 20 km v `public/data/povodi` |
 | ZABAGED – vodstvo | vodní toky (s CHP), vodní plochy, **přehradní hráze a jezy** (osa), břehové čáry | ArcGIS REST s CORS (viz kap. 3) |
 | **Mapa vodní sítě ČÚZK** (ZABAGED, WMS) | vodní toky (vrstva 50) a vodní plochy (12) jako obraz pro podklad mapy; kreslí se až od ~1 : 190 000 (zoom 11). DATA250 (vrstvy 8, 18–20) od 1 : 380 000. | `https://ags.cuzk.gov.cz/arcgis/services/ZABAGED_POLOHOPIS/MapServer/WMSServer` – v aplikaci jako překryvná vrstva „Vodní síť ZABAGED“ |
@@ -63,6 +64,33 @@ hydrologická analogie):
 
 **Minimální zůstatkový průtok** (MZP) při plnění: nařízení vlády č. 401/2015 Sb. – podle Q355
 (Q330, (Q330+Q355)/2, Q340, (Q340+Q355)/2).
+
+### Srážky a výpar z hladiny
+
+| Zdroj | Co nabízí | Závěr |
+|---|---|---|
+| **ČHMÚ, stanice** | přímá měření srážek, teplot i výparu, stejné období jako Qa (1991–2020), otevřená data | **použito** |
+| VÚV TGM, stanice Hlasivo u Tábora | výpar z vodní plochy 20 m² od roku 1957, květen–říjen; regresní vztahy | jen jedno místo, volně stažitelnou řadu jsme nenašli |
+| Melišová et al. (2021) | modely výparu pro nádrže ČR; květen–říjen u 24 stanic 459–760 mm | potřebují vlhkost, záření a vítr; slouží jako srovnání |
+| CHELSA, WorldClim | mřížka 1 km | modelové hodnoty, velké soubory; stanice jsou v ČR dost husté |
+| ERA5-Land, Open-Meteo | mřížka asi 10 km, dotaz za běhu | v horách příliš hrubé a závislé na cizí službě |
+
+**Srážky:** normály 708 stanic s aspoň 20 lety měření. Pro místo nádrže se vezme 10 nejbližších, váha
+klesá se čtvercem vzdálenosti, a místní přímkou se přepočtou na nadmořskou výšku hladiny. Sklon se přitahuje
+k obvyklým 7 % na 100 m, aby několik stanic v podobné výšce nedalo nesmysl. Když se stanice z výpočtu
+vynechá, odhad se od ní liší v průměru o 5 % (90 % stanic do 11 %, nejvíc 33 %).
+
+**Výpar:** výparoměry s dost dlouhou řadou má jen 28 stanic a měří se od dubna do října. Proto se výpar
+počítá z teploty vzduchu a záření nad atmosférou (Oudin et al. 2005): `E = Re/2,45 · (T + 5)/100` [mm/den],
+a násobí se měsíčním koeficientem, mediánem poměru k měření: IV 0,97, V 0,84, VI 0,80, VII 0,84, VIII 0,92,
+IX 0,98, X 1,06. V zimě se neměří; vzorec tam dává jen 30–65 mm za pět měsíců a nechává se bez úpravy. Úhrn
+za květen až září se liší od měření v průměru o 7 %; nejvíc v Praze-Karlově (+35 %, stanice
+uprostřed města) a v Peci pod Sněžkou (+25 %).
+Výsledek: asi 620 mm za rok na jihu Moravy, 540–560 mm ve středních polohách, 440–480 mm na horách.
+
+**Omezení:** výparoměr je malá nádoba. Velká hluboká nádrž se na jaře ohřívá pomaleji a na podzim déle
+vydává teplo, větru vystavená hladina může vypařit víc. Přepočet z výparoměru na nádrž se proto nedělá
+a hodnoty jdou v aplikaci přepsat. Srážkoměr naopak při větru a sněžení zachytí o něco méně.
 
 ## 3. Zástavba, obce, obyvatelé
 
@@ -167,10 +195,19 @@ hladiny: kóty A05, hladina při skenování, maximum a střed rozsahu:
 
 ### 4.2 Plnění nádrže
 
-Denní bilance `dV/dt = Q_přítok − Q_odtok − E·A(h)`, přítok = denní řada analogové stanice
-×(A_profil/A_stanice), odtok = MZP, výpar z hladiny 500–700 mm/rok se sezónním rozložením.
+Denní bilance `dV/dt = Q_přítok·(1 − A/A_profil) − Q_odtok + (P − E)·A`, přítok = denní řada analogové stanice
+×(A_profil/A_stanice), odtok = MZP, A = plocha hladiny, P a E = srážky a výpar z hladiny po měsících (oddíl 2).
+Člen `A/A_profil` odečítá odtok z půdy, která je teď pod hladinou: přenesený přítok ho obsahuje, a bez toho
+by se déšť na hladině počítal dvakrát.
 Simuluje se start v každém měsíci celé řady (1991–2025) → rozdělení doby plnění
-(medián, 90% kvantil, extrémy). Rychlý odhad: `t = V / (Qa − MZP)`.
+(medián, 90% kvantil, extrémy). 
+
+**Průměrná bilance:** na 1 m² hladiny se ztrácí `z = E − P + Qa/A_profil`. Přítok po odečtení MZP udrží
+nejvýš plochu `A_max = (Qa − MZP) / z`. Je-li plocha plné nádrže menší, nádrž se naplní za
+`t = ∫ dV / (Qa − MZP − z·A)`; jinak se ustálí na hladině, kde `A = A_max` (odečte se z čáry ploch).
+Je-li `z ≤ 0` (déšť na hladinu ztráty vyrovná), plocha omezená není. Kontrola: podle bilance se naplní všech 121 existujících nádrží
+se známým Qa a plochou povodí. Nejblíž hranici je Rozkoš (přítok stačí na 4,9násobek
+plochy) a Nesyt (9,5násobek); u obou jde o malé vlastní povodí proti velké hladině.
 
 ### 4.3 Protržení hráze
 
@@ -644,6 +681,9 @@ Seznam se generuje ze `src/web/refs.js` (`node tools/gen-literatura.mjs`); stejn
 
 ### Hydrologie, normy a předpisy
 
+- Oudin L. et al. (2005): *Which potential evapotranspiration input for a lumped rainfall–runoff model? Part 2*. Journal of Hydrology 303(1–4), 290–306. [doi:10.1016/j.jhydrol.2004.08.026](https://doi.org/10.1016/j.jhydrol.2004.08.026)
+- Allen R. G., Pereira L. S., Raes D., Smith M. (1998): *Crop evapotranspiration: Guidelines for computing crop water requirements*. FAO Irrigation and Drainage Paper 56. <https://www.fao.org/4/x0490e/x0490e00.htm>
+- Melišová E., Vizina A., Hanel M., Pavlík P., Šuhájková P. (2021): *Evaluation of evaporation from water reservoirs in local conditions at Czech Republic*. Hydrology 8(4), 153. [doi:10.3390/hydrology8040153](https://doi.org/10.3390/hydrology8040153)
 - ČSN 75 1400: *Hydrologické údaje povrchových vod*. ÚNMZ.
 - ČSN 75 2410: *Malé vodní nádrže*. ÚNMZ.
 - ČSN 75 2935: *Posuzování bezpečnosti vodních děl při povodních*. ÚNMZ.

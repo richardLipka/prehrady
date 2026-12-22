@@ -4,8 +4,12 @@
 // hydrologické analogie: Q_profil = Q_stanice · (A_profil / A_stanice)
 // (stejný specifický odtok q = Q/A; vhodné pro poměr ploch cca 0.5–2 a podobné povodí).
 // Doba plnění se simuluje bilancí po dnech:
-//   dV/dt = Q_přítok(t) − Q_odtok(t) − E(t)·A(h),
-// kde Q_odtok je minimální zůstatkový průtok (MZP) a E výpar z hladiny.
+//   dV/dt = Q_přítok(t)·(1 − A/A_povodí) − Q_odtok(t) + (P − E)·A,
+// kde Q_odtok je minimální zůstatkový průtok (MZP), A plocha hladiny, P déšť a E výpar.
+// Přítok přenesený plochou povodí zahrnuje i odtok z území pod hladinou; to je teď voda,
+// proto se jeho podíl odečítá a místo něj se počítá déšť a výpar.
+
+import { atLevel } from './reservoir.js';
 
 /** Vzdálenost dvou bodů WGS84 [km] (haversine). */
 export function distKm(lon1, lat1, lon2, lat2) {
@@ -59,11 +63,51 @@ export function mzp(mdenni) {
   return (q340 + q355) / 2;
 }
 
-/** Hrubý odhad doby plnění [dny] z dlouhodobého průměru. */
-export function fillDaysFromMean(volume, qa, release = 0) {
-  const net = qa - release;
-  return net > 0 ? volume / net / 86400 : Infinity;
+const YEAR_S = 365.25 * 86400;
+/**
+ * Průměrná vodní bilance nádrže: naplní se po zvolenou hladinu, nebo se ustálí níž?
+ * @param {object} o
+ * @param {{h,area,volume}} o.curve čára H–A–V
+ * @param {number} o.level cílová hladina
+ * @param {number} o.qa průměrný přítok [m³/s], `release` MZP [m³/s], `basin` plocha povodí [m²]
+ * @param {number} o.rainMm déšť a `evapMm` výpar z hladiny [mm/rok]
+ * @returns {{fills:boolean, days:number|null, level:number|null, volume, area, maxArea, fullArea, supply, rain, evap, land, net}}
+ *   level, volume a area = plná nádrž, nebo stav, na kterém se plnění zastaví (null = nezačne se plnit);
+ *   maxArea = plocha hladiny, kterou přítok v průměru udrží (Infinity = neomezuje);
+ *   supply = přítok po odečtení MZP; rain, evap, land (odtok, který už nepřijde z půdy pod hladinou)
+ *   a net = zbytek; průtoky [m³/s] při ploše plné nádrže `fullArea`
+ */
+export function waterBalance({ curve, level, qa, release = 0, basin, rainMm = 0, evapMm = 0 }) {
+  const loss = (evapMm - rainMm) / 1000 / YEAR_S + (basin > 0 ? qa / basin : 0); // úbytek na m² hladiny [m/s]
+  const supply = qa - release, maxArea = supply <= 0 ? 0 : loss > 0 ? supply / loss : Infinity;
+  const full = atLevel(curve, level).area;
+  const at = (h, area, volume, days) => ({
+    fills: days != null, days, level: h, area, volume, maxArea, fullArea: full, supply,
+    rain: rainMm / 1000 / YEAR_S * full, evap: evapMm / 1000 / YEAR_S * full, land: basin > 0 ? qa / basin * full : 0, net: supply - loss * full,
+  });
+  if (supply <= 0) return at(null, 0, 0, null);
+  let h0 = curve.h[0], a0 = curve.area[0], v0 = curve.volume[0];
+  if (a0 >= maxArea) return at(null, 0, 0, null);
+  let t = v0 / (supply - loss * a0 / 2);
+  for (let i = 1; i < curve.h.length && h0 < level; i++) {
+    const k = Math.min(1, (level - h0) / (curve.h[i] - h0 || 1));
+    const h1 = h0 + k * (curve.h[i] - h0), a1 = a0 + k * (curve.area[i] - a0), v1 = v0 + k * (curve.volume[i] - v0);
+    if (a1 >= maxArea) {
+      const f = (maxArea - a0) / (a1 - a0);
+      return at(h0 + f * (h1 - h0), maxArea, v0 + f * (v1 - v0), null);
+    }
+    t += (v1 - v0) / (supply - loss * (a0 + a1) / 2);
+    [h0, a0, v0] = [h1, a1, v1];
+  }
+  return at(h0, a0, v0, t / 86400);
 }
+
+/** Rozdělení ročního úhrnu do měsíců: poměrně podle `shape`, bez ní rovnoměrně. */
+export function monthly(total, shape) {
+  const s = shape?.reduce((a, v) => a + v, 0);
+  return Array.from({ length: 12 }, (_, m) => (s > 0 ? total * shape[m] / s : total / 12));
+}
+const START = [0, 31, 59.25, 90.25, 120.25, 151.25, 181.25, 212.25, 243.25, 273.25, 304.25, 334.25, 365.25];
 
 /**
  * Simulace plnění po dnech od indexu start.
@@ -71,23 +115,26 @@ export function fillDaysFromMean(volume, qa, release = 0) {
  * @param {ArrayLike<number|null>} o.q denní přítok v profilu [m³/s] (null = chybí)
  * @param {number} o.start index prvního dne
  * @param {number} o.target cílový objem [m³]
- * @param {(V:number)=>number} [o.areaOf] plocha hladiny pro objem V [m²] (pro výpar)
+ * @param {(V:number)=>number} [o.areaOf] plocha hladiny pro objem V [m²] (pro déšť a výpar)
  * @param {number} [o.release=0] požadovaný odtok (MZP) [m³/s]
- * @param {number} [o.evapMm=600] roční výpar z hladiny [mm] (ČR ~ 500–700 mm)
+ * @param {number[]} [o.rain] déšť a `evap` výpar z hladiny po měsících [mm]
+ * @param {number} [o.basin] plocha povodí [m²]
  * @returns {{days:number|null, V:Float64Array}} days = null, pokud se do konce řady nenaplní
  */
-export function simulateFilling({ q, start, target, areaOf = () => 0, release = 0, evapMm = 600, maxDays = 365 * 30 }) {
+export function simulateFilling({ q, start, target, areaOf = () => 0, release = 0, rain, evap, basin = Infinity, maxDays = 365 * 30 }) {
   let V = 0;
   const trace = [];
-  // sezónní rozložení výparu (duben–září ~ 80 %): jednoduchá sinusovka s maximem v červenci
-  const e0 = evapMm / 1000 / 365;
+  // čistý zisk hladiny po měsících [m/den]; řady ČHMÚ začínají 1. ledna
+  const gain = START.slice(0, 12).map((s, m) => ((rain?.[m] ?? 0) - (evap?.[m] ?? 0)) / 1000 / (START[m + 1] - s));
   for (let d = 0; d < maxDays && start + d < q.length; d++) {
     const qin = q[start + d];
     const inflow = qin == null || Number.isNaN(qin) ? 0 : qin;
     const doy = (start + d) % 365.25;
-    const ev = e0 * (1 + 0.9 * Math.sin(2 * Math.PI * (doy - 105) / 365.25)) * areaOf(V);
+    let m = 11;
+    while (doy < START[m]) m--;
+    const area = areaOf(V), land = inflow * Math.min(1, area / basin); // z půdy pod hladinou už nic neodtéká
     const out = Math.min(release, inflow + V / 86400);
-    V = Math.max(0, V + (inflow - out) * 86400 - ev);
+    V = Math.max(0, V + (inflow - land - out) * 86400 + gain[m] * area);
     trace.push(V);
     if (V >= target) return { days: d + 1, V: Float64Array.from(trace) };
   }
@@ -98,12 +145,12 @@ export function simulateFilling({ q, start, target, areaOf = () => 0, release = 
  * Statistika doby plnění pro start v každém měsíci záznamu.
  * @returns {{runs:number, filled:number, min:number, median:number, p90:number, max:number, byStart:{date:string,days:number|null}[]}}
  */
-export function fillingStatistics({ series, scale = 1, target, areaOf, release, evapMm }) {
+export function fillingStatistics({ series, scale = 1, target, areaOf, release, rain, evap, basin }) {
   const q = series.q.map((v) => (v == null ? null : v * scale));
   const t0 = new Date(series.start + 'T00:00:00Z');
   const byStart = [];
   for (let i = 0; i < q.length; i += 30) {
-    const r = simulateFilling({ q, start: i, target, areaOf, release, evapMm });
+    const r = simulateFilling({ q, start: i, target, areaOf, release, rain, evap, basin });
     const left = q.length - i;
     if (r.days == null && left < 365 * 5) break; // konec řady – neúplný běh
     byStart.push({ date: new Date(t0.getTime() + i * 864e5).toISOString().slice(0, 10), days: r.days });

@@ -15,8 +15,9 @@ import { atLevel, depthAt } from '../src/core/reservoir.js';
 import { toJtsk, toWgs } from '../src/core/crs.js';
 import { floodedBuildings, estimatePeople, areaByMunicipality, summarizeBuildings } from '../src/core/impacts.js';
 import { buildingUse } from '../src/core/codeLists.js';
-import { setDataLoader, loadStations, watershedAt, siteArea, loadDaily } from '../src/data/hydro.js';
-import { pickAnalogStations, transferCharacteristics, mzp, fillDaysFromMean, fillingStatistics } from '../src/core/inflow.js';
+import { setDataLoader, loadStations, loadClimate, watershedAt, siteArea, loadDaily } from '../src/data/hydro.js';
+import { pickAnalogStations, transferCharacteristics, mzp, waterBalance, fillingStatistics } from '../src/core/inflow.js';
+import { climateAt } from '../src/core/climate.js';
 import { setupDamBreak } from '../src/core/damBreak.js';
 import { cachedFetchBytes } from './nodeFetch.mjs';
 
@@ -109,11 +110,14 @@ if (A) {
   const qmzp = mzp(ch.mdenni);
   console.log(`Analogová stanice: ${s0.nazev} (${s0.tok}), A = ${fmt(s0.plocha, 1)} km², Qa = ${s0.qa} m³/s, vzdálenost ${fmt(s0.distKm, 1)} km`);
   console.log(`Přenesený Qa v profilu: ${fmt(ch.qa, 3)} m³/s, MZP ≈ ${fmt(qmzp, 3)} m³/s`);
-  console.log(`Doba plnění z průměru: ${fmt(fillDaysFromMean(at.volume, ch.qa, qmzp))} dní`);
+  const c = climateAt(await loadClimate(), { lon, lat, alt: level }), basin = A.est * 1e6;
+  const b = waterBalance({ curve: r.curve, level, qa: ch.qa, release: qmzp, basin, rainMm: c.rainMm, evapMm: c.evapMm });
+  console.log(`Srážky ${fmt(c.rainMm)} mm/rok, výpar z hladiny ${fmt(c.evapMm)} mm/rok; na plnění zbývá ${fmt(b.net * 1000, 1)} l/s`);
+  console.log(b.fills ? `Doba plnění z průměru: ${fmt(b.days)} dní` : `V průměru se nenaplní; ustálí se na ${b.level == null ? 'dně' : `${fmt(b.level, 1)} m n. m.`}`);
   try {
     const series = await loadDaily(s0.id);
     const areaOf = (V) => { const { h, volume, area } = r.curve; let q = 0; while (q < volume.length - 1 && volume[q] < V) q++; return area[q]; };
-    const fs = fillingStatistics({ series, scale: ch.ratio, target: at.volume, areaOf, release: qmzp, evapMm: 600 });
+    const fs = fillingStatistics({ series, scale: ch.ratio, target: at.volume, areaOf, release: qmzp, rain: c.rain, evap: c.evap, basin });
     console.log(`Simulace plnění (denní řada ${series.start}+, ${fs.runs} startů po měsících): medián ${fs.median} dní, 90 % do ${fs.p90} dní, rozsah ${fs.min}–${fs.max} dní; nenaplněno: ${fs.runs - fs.filled}`);
   } catch (e) { console.log('Denní řada nedostupná:', e.message); }
 }

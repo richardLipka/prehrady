@@ -25,6 +25,12 @@ export function loadStations() {
   return (stationsP ??= json(`${base}data/stanice.json`));
 }
 
+let climateP;
+/** Měsíční normály srážek a teplot stanic ČHMÚ (tools/prepare_klima.py). */
+export function loadClimate() {
+  return (climateP ??= json(`${base}data/klima.json`).catch((e) => { climateP = null; throw e; }));
+}
+
 /** Povodí 4. řádu plus (ČHMÚ) obsahující bod [x, y] v EPSG:5514. */
 export async function watershedAt(x, y) {
   const idx = await (povIndexP ??= json(`${base}data/povodi/index.json`));

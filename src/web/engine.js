@@ -19,9 +19,10 @@ import { ArrowLayer, speedColor } from './arrows.js';
 import { createLineTracker, addLines, lineStates, cutSegments, byRoad, floodedLines, lineName, CUT_DEPTH } from '../core/lineTracker.js';
 import { tiedCrest, heightOption, heightOptions } from '../core/damHeights.js';
 import { createTracker, addFeatures, refreshTracker, depthsAt, trackerSummary, affectedList, objectType } from '../core/buildingTracker.js';
-import { loadStations, watershedAt, siteArea, loadDaily, dailyAvailable } from '../data/hydro.js';
+import { loadStations, loadClimate, watershedAt, siteArea, loadDaily, dailyAvailable } from '../data/hydro.js';
 import { cacheStats, clearTileCache } from '../data/tileCache.js';
-import { pickAnalogStations, transferCharacteristics, mzp, fillDaysFromMean, fillingStatistics, distKm } from '../core/inflow.js';
+import { pickAnalogStations, transferCharacteristics, mzp, waterBalance, monthly, fillingStatistics, distKm } from '../core/inflow.js';
+import { climateAt, TYPICAL } from '../core/climate.js';
 import { renderGrid, canvasUrl, depthColor, timeColor, gridPixelMap, CanvasOverlay } from './overlay.js';
 import { DemProvider } from '../data/demProvider.js';
 import { profilePoints, analyzeDamProfile } from '../core/damProfile.js';
@@ -1442,6 +1443,7 @@ async function setupFilling() {
   const r = S.res, ok = current();
   const [fx, fy] = r.footXY;
   const [lon, lat] = toWgs(fx, fy);
+  setupClimate({ lon, lat, alt: S.level }).catch((e) => console.error(e));
   try {
     const ws = await watershedAt(fx, fy);
     if (!ok()) return;
@@ -1457,6 +1459,26 @@ async function setupFilling() {
   if (!ok()) return;
   analyzeTributaries().catch((e) => { if (ok()) set({ trib: { error: () => tr('Říční síť není k dispozici: ', 'The river network is not available: ') + e.message } }); });
 }
+/** Průměrný déšť a výpar v místě do polí; co uživatel přepsal, zůstane, dokud se hráz neposune jinam. */
+async function setupClimate(site) {
+  const ok = current();
+  let c;
+  try { c = { ...climateAt(await loadClimate(), site), site }; } catch { c = { rain: TYPICAL.rain, evap: TYPICAL.evap, rainMm: 700, evapMm: 540, near: null, site }; }
+  if (!ok()) return;
+  const old = S.clim, moved = !old || distKm(old.site.lon, old.site.lat, site.lon, site.lat) > 2;
+  c.rainMm = Math.round(c.rainMm / 10) * 10; c.evapMm = Math.round(c.evapMm / 10) * 10;
+  const p = P(), keep = (k) => !moved && p[k] !== '' && +p[k] !== old[`${k}Mm`];
+  S.clim = c;
+  set((s) => ({ clim: { rain: c.rainMm, evap: c.evapMm, near: c.near }, params: { ...s.params, rain: keep('rain') ? p.rain : c.rainMm, evap: keep('evap') ? p.evap : c.evapMm } }));
+  updateFillEstimate();
+}
+/** Roční úhrn 'rain' | 'evap' [mm]; prázdné pole = hodnota pro místo. */
+const climateMm = (k) => { const v = P()[k]; return String(v ?? '').trim() !== '' && isFinite(+v) ? +v : S.clim?.[`${k}Mm`] ?? 0; };
+function resetClimate() {
+  if (!S.clim) return;
+  set((s) => ({ params: { ...s.params, rain: S.clim.rainMm, evap: S.clim.evapMm } }));
+  updateFillEstimate();
+}
 async function publishAnalogs(inBasinIds) {
   const idx = await dailyAvailable();
   set({ analogs: (S.analogs ?? []).map((s) => ({ id: s.id, nazev: s.nazev, tok: s.tok, plocha: s.plocha, distKm: s.distKm, qa: s.qa, inBasin: inBasinIds.has(s.id), daily: !idx || idx.has(s.id) })) });
@@ -1470,12 +1492,13 @@ function updateMzpFromStation() {
   if (S.trib) publishTrib();
   updateFillEstimate();
 }
+/** Vodní bilance z průměrů; výsledek simulace zůstane jen pro stejné vstupy. */
 function updateFillEstimate() {
-  const s = S.analogs?.[+P().station];
+  const s = S.analogs?.[+P().station], p = P();
   if (!s || !S.res) return;
-  const ch = transferCharacteristics(s, +P().area);
-  const V = atLevel(S.res.curve, S.level).volume;
-  set((st) => ({ fill: { ...(st.fill?.stats && st.fill.level === S.level ? st.fill : {}), qaStation: s.qa, qaSite: ch.qa, q355: ch.mdenni['355'], days: fillDaysFromMean(V, ch.qa, +P().mzp), level: S.level } }));
+  const ch = transferCharacteristics(s, +p.area), key = [s.id, S.level, +p.area, +p.mzp, climateMm('rain'), climateMm('evap')].join();
+  const balance = waterBalance({ curve: S.res.curve, level: S.level, qa: ch.qa, release: +p.mzp, basin: +p.area * 1e6, rainMm: climateMm('rain'), evapMm: climateMm('evap') });
+  set((st) => ({ fill: { ...(st.fill?.key === key ? st.fill : {}), key, qaStation: s.qa, qaSite: ch.qa, q355: ch.mdenni['355'], balance, level: S.level } }));
 }
 async function simulateFill() {
   const s = S.analogs?.[+P().station];
@@ -1486,18 +1509,20 @@ async function simulateFill() {
   try {
     const series = await loadDaily(s.id);
     if (!ok()) return;
+    if (S.analogs?.[+P().station] !== s) return set({ fillBusy: false }); // mezitím se vybrala jiná stanice
     const r = S.res, V = atLevel(r.curve, S.level).volume;
     const areaOf = (v) => { let q = 0; while (q < r.curve.volume.length - 1 && r.curve.volume[q] < v) q++; return r.curve.area[q]; };
-    const fs = fillingStatistics({ series, scale: +P().area / s.plocha, target: V, areaOf, release: +P().mzp, evapMm: +P().evap });
-    const ch = transferCharacteristics(s, +P().area);
-    set({
+    updateFillEstimate();
+    const p = P(), c = S.clim ?? TYPICAL;
+    const fs = fillingStatistics({ series, scale: +p.area / s.plocha, target: V, areaOf, release: +p.mzp, rain: monthly(climateMm('rain'), c.rain), evap: monthly(climateMm('evap'), c.evap), basin: +p.area * 1e6 });
+    set((st) => ({
       fillBusy: false,
       fill: {
-        qaStation: s.qa, qaSite: ch.qa, q355: ch.mdenni['355'], days: fillDaysFromMean(V, ch.qa, +P().mzp), level: S.level,
+        ...st.fill,
         stats: { start: series.start.slice(0, 4), runs: fs.runs, median: fs.median, p90: fs.p90, min: fs.min, max: fs.max, unfilled: fs.runs - fs.filled },
         hist: fs.byStart.filter((b) => b.days != null).map((b) => b.days),
       },
-    });
+    }));
     status(() => tr('Simulace plnění hotova.', 'Filling simulation finished.'), 'ok');
   } catch (e) { set({ fillBusy: false }); status(() => tr('Denní řada nedostupná: ', 'Daily series unavailable: ') + e.message, 'error'); }
 }
@@ -2067,7 +2092,7 @@ export const engine = {
   // nádrž
   setLevel, setSharp: () => { if (S.res) { drawReservoir(); schedule3D(); } }, exportCsv, exportGeojson, impacts,
   // plnění a přítoky
-  stationChanged: updateMzpFromStation, areaChanged: updateMzpFromStation, mzpChanged: updateFillEstimate, simulateFill, selectTok,
+  stationChanged: updateMzpFromStation, areaChanged: updateMzpFromStation, mzpChanged: updateFillEstimate, resetClimate, simulateFill, selectTok,
   // protržení
   startBreak, pauseBreak, resumeBreak, resetBreak, followFurther, modelRes, showWave, setView, breakImpacts, focusObject, exportObjects, setShowVel, selectProbeSeries, startEnsemble,
   // scénář

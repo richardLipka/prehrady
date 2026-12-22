@@ -48,14 +48,14 @@ export const DEFAULT_PARAMS = {
   // nádrž
   sharp: true,
   // plnění
-  station: 0, area: '', mzp: '', evap: 600,
+  station: 0, area: '', mzp: '', rain: '', evap: '',
   // protržení
   mode: 'overtopping', res2d: 20, km: 12, hours: 4, view: 'hmax', showVel: false,
   // 3D a přehrávač
   v3exag: 2, v3base: 'ZTM', v3water: 'auto', v3rivers: true, speed: 600, loop: false,
 };
 /** Meze číselných parametrů [od, do]. */
-export const LIMITS = { height: [2, 150], freeboard: [0, 10], evap: [0, 2000], km: [2, 60], hours: [0.5, 48] };
+export const LIMITS = { height: [2, 150], freeboard: [0, 10], rain: [0, 3000], evap: [0, 2000], km: [2, 60], hours: [0.5, 48] };
 /** Povolená hodnota parametru: mimo meze → nejbližší mez, prázdná, nečíselná nebo neznámý typ hráze → výchozí. */
 export function validParam(k, v) {
   if (k === 'damType') return DAM_TYPES.includes(v) ? v : DEFAULT_PARAMS.damType;
@@ -84,7 +84,7 @@ export const store = createStore({
   sharpInfo: null,        // { area, dmr5g }
   warnings: [],
   impacts: null, breakImpacts: null, // { loading } | { error } | { data }
-  ws: null, wsError: null, analogs: [], fill: null, fillBusy: false,
+  ws: null, wsError: null, analogs: [], clim: null, fill: null, fillBusy: false,
   trib: null,             // { loading } | { error } | { …souhrn }
   tribSel: null,
   breakState: 'idle', breakT: null, outflow: null,

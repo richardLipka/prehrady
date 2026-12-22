@@ -1,10 +1,11 @@
 // Panely postupu: 1 hráz → 2 nádrž → 3 dopady → 4 přítok a plnění → 5 protržení.
 import { Fragment, useMemo, useState } from 'react';
 import { useApp, store, LIMITS, validParam } from '../store.js';
-import { engine, designOf, fmt, fmtDur, fmtKm, tribColor } from '../engine.js';
+import { engine, isStale, fmt, fmtDur, fmtKm, tribColor } from '../engine.js';
 import { atLevel } from '../../core/reservoir.js';
 import { HAZARD_CLASSES } from '../../core/hazard.js';
-import { damType } from '../../core/codeLists.js';
+import { damType, roadType } from '../../core/codeLists.js';
+import { lineName } from '../../core/lineTracker.js';
 import { damBody, displacedWater } from '../../core/damBody.js';
 import { streamName } from '../../core/riverNet.js';
 import { lineChart, histogram, profileChart, sectionChart } from '../charts.js';
@@ -67,7 +68,6 @@ function NewDam() {
   const computing = useApp((s) => s.computing);
   const breakRunning = useApp((s) => s.breakState === 'running');
   const hasRes = useApp((s) => !!s.res && !s.res.existing);
-  const changed = useApp((s) => !!s.res?.design && s.res.design !== designOf(s.params));
   return (
     <>
       {drawing ? (
@@ -82,7 +82,9 @@ function NewDam() {
         </div>
       ) : (
         <>
-          <p className="hint">{tr('Najděte v mapě údolí a nakreslete osu hráze. Konce hráze musí sahat do svahů nad úroveň koruny.', 'Find a valley on the map and draw the dam axis. The dam ends must reach into the slopes above the crest level.')}</p>
+          <p className="hint">{nPts >= 2
+            ? tr('Body osy jde v mapě přetáhnout. Konce hráze musí sahat do svahů nad úroveň koruny.', 'The axis points can be dragged on the map. The dam ends must reach into the slopes above the crest level.')
+            : tr('Najděte v mapě údolí a nakreslete osu hráze. Konce hráze musí sahat do svahů nad úroveň koruny.', 'Find a valley on the map and draw the dam axis. The dam ends must reach into the slopes above the crest level.')}</p>
           <div className="row">
             <button onClick={engine.startDrawing}>{nPts >= 2 ? tr('Nakreslit znovu', 'Redraw') : tr('Nakreslit hráz', 'Draw a dam')}</button>
             {nPts > 0 && <button className="ghost" onClick={engine.clearDam}>{tr('Smazat', 'Delete')}</button>}
@@ -104,7 +106,6 @@ function NewDam() {
       <button className="primary" disabled={nPts < 2 || drawing || computing || breakRunning} onClick={engine.compute}>
         {computing ? <><Spinner /> {tr('Počítám zátopu…', 'Computing the flood…')}</> : hasRes ? tr('Přepočítat zátopu', 'Recompute the flood') : tr('Spočítat zátopu', 'Compute the flood')}
       </button>
-      {changed && !computing && <p className="hint center">{tr('Zobrazená zátopa platí pro předchozí nastavení.', 'The displayed flood is for the previous settings.')}</p>}
       {nPts < 2 && !drawing && <p className="hint center">{tr('Nejprve nakreslete hráz (alespoň 2 body).', 'First draw a dam (at least 2 points).')}</p>}
     </>
   );
@@ -247,8 +248,73 @@ export function ReservoirPanel() {
         <button className="ghost" onClick={engine.exportCsv}>⬇ {tr('Čára H–A–V (CSV)', 'H–A–V curve (CSV)')}</button>
         <button className="ghost" onClick={engine.exportGeojson}>⬇ {tr('Zátopa (GeoJSON)', 'Flood extent (GeoJSON)')}</button>
       </div>
+      {!e && <HeightChoice />}
     </>
   );
+}
+
+// ---- nová hráz: jak se s výškou mění nádrž a hráz
+const TOP_WHY = (top) => ({
+  tied: tr(`Vyšší hráz než ${fmt(top, 1)} m by v této ose nesahala do svahů.`, `A dam higher than ${fmt(top, 1)} m would not reach into the slopes on this axis.`),
+  spill: tr(`Nad ${fmt(top, 1)} m by voda přetekla jinudy, mimo hráz.`, `Above ${fmt(top, 1)} m the water would spill elsewhere, around the dam.`),
+  edge: tr(`Nad ${fmt(top, 1)} m by zátopa přesáhla výškový model.`, `Above ${fmt(top, 1)} m the flood would exceed the elevation model.`),
+});
+function HeightChoice() {
+  const v = useApp((s) => s.heights);
+  const r = useApp((s) => s.res);
+  const fb = +useApp((s) => s.params.freeboard);
+  const busy = useApp((s) => s.computing || s.breakState === 'running');
+  const stale = useApp(isStale);
+  const [picked, setPicked] = useState(null);
+  const d = v?.data;
+  const opts = useMemo(() => (d ? engine.heightOptions(d, fb) : []), [d, fb, r]);
+  const now = useMemo(() => (d && r.height <= d.top + 0.05 ? engine.heightOption(d, r.height, fb) : null), [d, fb, r]);
+  const top = opts.at(-1)?.h, from = opts[0]?.h;
+  const h = Math.min(top, Math.max(from, picked ?? r.height));
+  const sel = useMemo(() => (opts.length ? engine.heightOption(d, h, fb) : null), [opts, h]);
+  const button = <button onClick={engine.compareHeights} disabled={busy || stale}>{v?.error ? tr('Zkusit znovu', 'Try again') : tr('Porovnat výšky hráze', 'Compare dam heights')}</button>;
+  let body;
+  if (!v) body = <><p className="hint">{tr('Ukáže, kolik vody a jakou stavbu by v téže ose znamenala nižší nebo vyšší hráz.', 'Shows how much water and how large a structure a lower or higher dam on the same axis would mean.')}</p>{button}</>;
+  else if (v.loading) body = <p className="hint"><Spinner /> {tr('Počítám zátopu pro vyšší hráz…', 'Computing the flood for a higher dam…')}</p>;
+  else if (v.error) body = <><Warn level="error">{say(v.error)}</Warn>{button}</>;
+  else if (!sel || opts.length < 3) body = <p className="hint">{tr('V této ose není mezi čím vybírat: vyšší hráz už do údolí nevejde.', 'There is nothing to choose from on this axis: no higher dam fits the valley.')} {TOP_WHY(d.top)[d.why]}</p>;
+  else {
+    const best = opts.reduce((a, b) => (b.ratio > a.ratio ? b : a)), x = opts.map((o) => o.h);
+    const same = Math.abs(h - r.height) < 0.05;
+    const row = (label, get, unit) => [label, same || !now ? `${get(sel)} ${unit}` : <><span className="muted">{get(now)} → </span>{get(sel)} {unit}</>];
+    const xLabel = tr('výška hráze [m]', 'dam height [m]');
+    body = (
+      <>
+        <Chart deps={[opts, h]} draw={(el) => lineChart(el, { x, xLabel, marker: h, height: 165, series: [
+          { y: opts.map((o) => o.volume / 1e6), color: '#1f63c6', label: tr('objem nádrže [mil. m³]', 'reservoir volume [M m³]') },
+          { y: opts.map((o) => o.area / 1e4), color: '#2a9d8f', label: tr('zatopená plocha [ha]', 'flooded area [ha]'), axis: 'right' }] })} />
+        <Chart deps={[opts, h]} draw={(el) => lineChart(el, { x, xLabel, marker: h, height: 165, series: [
+          { y: opts.map((o) => o.dam / 1e3), color: '#7d5a3c', label: tr('objem hráze [tis. m³]', 'dam volume [thousand m³]') },
+          { y: opts.map((o) => o.ratio), color: '#8e44ad', label: tr('voda na 1 m³ hráze [m³]', 'water per 1 m³ of dam [m³]'), axis: 'right' }] })} />
+        <div className="level">
+          <div className="level-head"><span>{tr('Výška hráze', 'Dam height')}</span><b>{fmt(h, 1)} m</b>{same && <span className="muted">{tr('(spočtená)', '(computed)')}</span>}</div>
+          <input type="range" min={from} max={top} step="0.5" value={h} onChange={(ev) => setPicked(+ev.target.value)} aria-label={tr('Výška hráze k porovnání', 'Dam height to compare')} />
+        </div>
+        <Stats rows={[
+          row(tr('Objem nádrže', 'Reservoir volume'), (o) => fmt(o.volume / 1e6, 2), MIL()),
+          row(tr('Zatopená plocha', 'Flooded area'), (o) => fmt(o.area / 1e4, 1), 'ha'),
+          row(tr('Objem hráze', 'Dam volume'), (o) => fmt(o.dam / 1e3, 1), tr('tis. m³', 'thousand m³')),
+          row(tr('Voda na 1 m³ hráze', 'Water per 1 m³ of dam'), (o) => fmt(o.ratio, 1), 'm³'),
+          row(tr('Délka hráze v koruně', 'Dam crest length'), (o) => fmt(o.crestLength), 'm'),
+        ]} />
+        {same ? <p className="hint">{tr('Posuvníkem vyberte jinou výšku a porovnejte ji se spočtenou.', 'Pick another height with the slider to compare it with the computed one.')}</p>
+          : <button className="primary-sm" disabled={busy || stale} onClick={() => { setPicked(null); engine.applyHeight(Math.round(h * 10) / 10); }}>{tr(`Spočítat zátopu pro hráz ${fmt(h, 1)} m`, `Compute the flood for a ${fmt(h, 1)} m dam`)}</button>}
+        <p className="hint">{best === opts.at(-1)
+          ? tr('Vody na 1 m³ hráze přibývá v celém rozsahu, vyšší hráz tu tedy stavbu využije lépe.', 'Water per 1 m³ of dam grows over the whole range, so a higher dam uses the structure better here.')
+          : best === opts[0]
+            ? tr('Vody na 1 m³ hráze s výškou ubývá, každý další metr tu stojí víc stavby než předchozí.', 'Water per 1 m³ of dam falls with height, every further metre costs more structure than the previous one.')
+            : tr(`Nejvíc vody na 1 m³ hráze vychází při výšce ${fmt(best.h, 1)} m.`, `The most water per 1 m³ of dam comes at a height of ${fmt(best.h, 1)} m.`)}
+          {' '}{TOP_WHY(top)[d.why]} {tr(`Hladina je vždy ${fmt(fb, 1)} m pod korunou.`, `The level is always ${fmt(fb, 1)} m below the crest.`)}</p>
+        {engine.canCompareHigher(d) && <button className="ghost" disabled={busy || stale} onClick={engine.compareHeights}>{tr('Porovnat i vyšší hráze', 'Compare higher dams too')}</button>}
+      </>
+    );
+  }
+  return <><h3>{tr('Volba výšky hráze', 'Choosing the dam height')}</h3>{body}</>;
 }
 
 // ---- existující nádrž: načtené údaje (DIBAVOD A05, ZABAGED) vs. vypočtené modelem
@@ -344,10 +410,13 @@ function ExistingCompare({ r, e }) {
 // ================================================================ 3 · dopady
 export function ImpactsPanel() {
   const v = useApp((s) => s.impacts);
+  const level = useApp((s) => s.level);
+  const old = v?.data && Math.abs(v.data.level - level) > 0.005;
   return (
     <>
-      <p className="hint">{tr('Budovy RÚIAN a katastry obcí, které leží v zátopě při zvolené hladině.', 'RÚIAN buildings and municipalities within the flooded area at the chosen level.')}</p>
-      <Impacts v={v} label={tr('Zjistit budovy a obce (RÚIAN)', 'Find buildings and municipalities (RÚIAN)')} onRun={engine.impacts} />
+      <p className="hint">{tr('Budovy, silnice, železnice a obce, které při zvolené hladině leží v zátopě.', 'Buildings, roads, railways and municipalities within the flooded area at the chosen level.')}</p>
+      {old && <Warn>{tr(`Výsledek platí pro hladinu ${fmt(v.data.level, 2)} m n. m., teď je zvolená ${fmt(level, 2)}.`, `The result is for a level of ${fmt(v.data.level, 2)} m a.s.l., the chosen one is now ${fmt(level, 2)}.`)} <button className="ghost" onClick={engine.impacts}>{tr('Přepočítat', 'Recompute')}</button></Warn>}
+      <Impacts v={v} label={tr('Zjistit, co se zaplaví', 'Find what gets flooded')} onRun={engine.impacts} onRoad={engine.focusObject} />
     </>
   );
 }
@@ -501,7 +570,7 @@ function BreakObjects() {
           <tbody>
             {roads.map((r) => (
               <tr key={r.id} onClick={() => engine.focusObject(r)} className={r.cutNow && live ? 'wet' : ''} title={tr('Zobrazit v mapě', 'Show on the map')}>
-                <td>{fmtDur(r.t)}</td><td>{r.name}{r.typ && r.kind === 'silnice' ? <span className="muted"> {r.typ}</span> : ''}</td>
+                <td>{fmtDur(r.t)}</td><td>{lineName(r)}{r.typ && r.kind === 'silnice' ? <span className="muted"> {roadType(r.typ)}</span> : ''}</td>
                 <td>{r.length >= 1000 ? `${fmt(r.length / 1000, 1)} km` : `${fmt(r.length)} m`}</td><td>{fmt(r.maxD, 1)} m</td>
               </tr>
             ))}

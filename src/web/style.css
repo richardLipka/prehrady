@@ -285,3 +285,13 @@ div.legend i { display: inline-block; width: 12px; height: 3px; margin-right: 5p
 .cmp-table td:nth-child(n+2), .cmp-table th:nth-child(n+2) { padding-left: 6px; }
 .cmp-table .note { font-size: 11px; line-height: 1.25; }
 .cmp-table tbody tr { cursor: default; }
+
+/* úchyt bodu osy hráze: vidět je tečka, chytit jde i její okolí (dotyk) */
+.dam-handle { display: grid; place-items: center; cursor: grab; touch-action: none; }
+.dam-handle::after { content: ''; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 3px solid var(--danger); box-shadow: 0 1px 3px rgb(0 0 0 / .4); }
+.dam-handle:hover::after, .leaflet-drag-target.dam-handle::after { width: 16px; height: 16px; }
+.leaflet-drag-target.dam-handle { cursor: grabbing; }
+
+/* výsledky neodpovídají nakreslené hrázi */
+.stale { margin: 8px 10px 0; padding: 8px 10px; font-size: 12px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); position: sticky; bottom: 40px; z-index: 2; }
+.stale .row { margin: 6px 0 0; }

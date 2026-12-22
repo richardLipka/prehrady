@@ -77,6 +77,8 @@ export const store = createStore({
   nadrze: null,           // seznam existujících nádrží (A05), null = načítá se
   existingPending: false, // existující nádrž se připravuje
   computing: false,
+  axis: '',               // nakreslená osa; když se liší od res.axis, výsledky platí pro předchozí
+  heights: null,          // volba výšky hráze: { loading } | { error } | { data }
   res: null,              // souhrn spočtené nádrže pro UI
   level: null,
   sharpInfo: null,        // { area, dmr5g }

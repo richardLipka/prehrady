@@ -1,7 +1,7 @@
 // Kořen rozhraní: mapa vlevo, postupový panel vpravo, ovládání nad mapou, zápatí.
 import { useEffect, useRef, useState } from 'react';
 import { useApp, store } from '../store.js';
-import { engine, fmt, fmtDur } from '../engine.js';
+import { engine, isStale, fmt, fmtDur } from '../engine.js';
 import { Field, Section, Spinner } from './common.jsx';
 import { DamPanel, ReservoirPanel, ImpactsPanel, FillPanel, BreakPanel } from './panels.jsx';
 import { About } from './About.jsx';
@@ -162,6 +162,7 @@ function Panel() {
         <Section n={5} title={tr('Protržení hráze', 'Dam break')} locked={!hasRes} lockedHint={lock} open={open[5]} onToggle={() => tog(5)}
           badge={breakSt === 'running' ? tr('běží', 'running') : breakSt === 'paused' ? tr('pozastaveno', 'paused') : breakSt === 'done' ? tr('hotovo', 'done') : null}><BreakPanel /></Section>
       </div>
+      <Stale />
       <Status />
       <Footer />
     </aside>
@@ -190,6 +191,21 @@ function ScenarioBar() {
       <button className="ghost" disabled={!hasDam} onClick={engine.exportScenario} title={tr('Uloží scénář do souboru JSON', 'Saves the scenario to a JSON file')}>{tr('Uložit scénář', 'Save scenario')}</button>
       <button className="ghost" onClick={() => file.current.click()} title={tr('Načte scénář ze souboru JSON', 'Loads a scenario from a JSON file')}>{tr('Načíst…', 'Open…')}</button>
       <input ref={file} type="file" accept=".json,application/json" hidden onChange={(e) => { const f = e.target.files[0]; if (f) engine.importScenario(f); e.target.value = ''; }} />
+    </div>
+  );
+}
+
+/** Osa nebo nastavení hráze se změnily, výsledky v krocích 2–5 platí pro předchozí. */
+function Stale() {
+  const stale = useApp(isStale), busy = useApp((s) => s.computing || s.drawing || s.breakState === 'running');
+  if (!stale || busy) return null;
+  return (
+    <div className="stale" role="status">
+      <span>{tr('Hráz se od výpočtu změnila. Výsledky platí pro předchozí.', 'The dam has changed since the computation. The results are for the previous one.')}</span>
+      <div className="row">
+        <button className="primary-sm" onClick={engine.compute}>{tr('Přepočítat zátopu', 'Recompute the flood')}</button>
+        <button className="ghost" onClick={engine.restoreDesign}>{tr('Vrátit změny', 'Undo changes')}</button>
+      </div>
     </div>
   );
 }

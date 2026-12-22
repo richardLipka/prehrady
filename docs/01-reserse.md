@@ -92,6 +92,16 @@ v paměti (jiná hladina = jen přepočet), nová hráz rozpracované dotazy zru
 dlaždice dotahují průběžně podle rozlivu vlny (každá jen jednou), geometrie obce se stahuje
 jen jednou pro celou simulaci. Tisíce budov se kreslí na canvas (ne jako SVG prvky).
 
+**Silnice a železnice v zátopě.** S budovami se pro obálku zátopy stáhnou linie ZABAGED: silnice
+I.–III. třídy (vrstva 79), železniční tratě (75), mosty (73) a tunely (74). Linie se vzorkují po
+polovině buňky a sečte se délka, kde je terén pod hladinou (`floodedLines` v `lineTracker.js`).
+DMR zachycuje terén pod mostem, ne mostovku, takže by se každý most přes nádrž hlásil jako
+zatopený. Úsek na mostě se proto počítá jako suchý, když terén **u obou konců mostu** leží nad
+hladinou; tunel se nepočítá nikdy. Úseky kratší než 20 m a dvě buňky jsou pod přesností dat
+a vynechají se. Kontrola na Orlíku při 351,2 m n. m.: přes nádrž a její zátoky vede 62 mostů
+(i Žďákovský) a nezbyl žádný falešný úsek delší než 26 m. Délka přeložek z výsledku neplyne,
+místní a polní cesty se nesledují.
+
 ## 4. Algoritmy
 
 ### 4.1 Zátopa za hrází, čára zatopených ploch a objemů (H–A–V)
@@ -542,6 +552,25 @@ koruny. Vodu, kterou vytlačí návodní polovina valu, panel nádrže uvádí z
 osou. V 2D modelu je nová hráz jako dosud řada buněk osy zvednutých na korunu a průlom se otevírá
 v nich; tvar tělesa vlnu neovlivní. Podle typu se jen nabídne obvyklé porušení: val přelitím, beton
 naráz.
+
+### 4.7 Volba výšky hráze
+
+Porovnání ukazuje, co by v téže ose přinesla nižší nebo vyšší hráz (`src/core/damHeights.js`).
+Priority-flood dá v jednom běhu čáru H–A–V až po korunu, takže stačí **jedna zátopa pro nejvyšší
+hráz**; nádrže všech nižších hrází se z ní jen odečtou. Těleso se spočte pro každou výšku znovu.
+
+- **Rozsah**: dvojnásobek spočtené výšky (aspoň o 20 m víc), nejvýš 150 m. Dřív skončí tam, kde by
+  koruna na některé straně nesahala do svahu, kde by voda přetekla mimo hráz, nebo na okraji DMR.
+- **Hladina** je vždy o zadané převýšení pod korunou.
+- **Voda na 1 m³ hráze** je objem nádrže dělený objemem hráze. Kde tento poměr klesá, přináší další
+  metr na stavbu méně vody než dosavadní průměr. V českých údolích často roste až ke stropu daném svahy.
+- **Klenba** se s výškou posouvá do nádrže. Z objemu se proto odečte voda mezi nakreslenou osou
+  a obloukem, který k dané výšce patří.
+
+Kontrola na 9 osách v údolích Opavy, Moravy, Svratky, Svitavy, Berounky, Sázavy (dvakrát), Bečvy
+a Jizery (DMR 10 m): 22 výšek se spočetlo i samostatně celým výpočtem. U valu a zdi vyšel objem
+nádrže, plocha i objem hráze stejně, u klenby se objem nádrže lišil nejvýš o 0,9 %. Desátá osa,
+v ploché nivě Otavy, do svahů nesahala a porovnání ji správně odmítlo.
 
 ## 5. Literatura
 

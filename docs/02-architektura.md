@@ -61,9 +61,10 @@ prehrady/
 │  │  ├─ inertial.js          2D local-inertial model (LISFLOOD-FP), obálky v, h·v, kulminace
 │  │  ├─ openEdges.js         kudy voda z 2D modelu odtéká: kraj sítě a údolí přes státní hranici
 │  │  ├─ hazard.js            třídy ohrožení AIDR 7-3, intenzita IP, průběh v bodě
-│  │  ├─ lineTracker.js       přerušení silnic a železnic (> 0,3 m)
+│  │  ├─ lineTracker.js       přerušení silnic a železnic vlnou (> 0,3 m) a jejich délka v trvalé zátopě
 │  │  ├─ damBreak.js          sestavení 2D úlohy: nádrž + hráz + průlom (u existující celým tělesem)
 │  │  ├─ damBody.js           těleso nové hráze: příčný řez, osa klenby, objem a hmotnost (docs/01, 4.6)
+│  │  ├─ damHeights.js        volba výšky: nádrž a hráz pro nižší i vyšší koruny (docs/01, 4.7)
 │  │  ├─ damShape.js          tvar tělesa v terénu: půdorys do mapy a síť pro 3D i s průlomem
 │  │  ├─ breachTerrain.js     průlom v terénu 3D u existující hráze, jejíž těleso je v DMR
 │  │  ├─ valley.js            kde hráz přetíná údolí (střed průlomu, nejhlubší místo dna), odvodnění terénu
@@ -309,6 +310,14 @@ běhu ve workeru se přeruší při nejbližším hlášení stavu. Asynchronní
 vlákně (plnění, přítoky, stanice, dopady) po každém `await` kontrolují, že běh trvá.
 Tlačítka proto zůstávají aktivní i během výpočtu – lze kdykoli přejít na jinou hráz.
 
+**Posun osy výsledky nemaže.** Body nové hráze jsou tažitelné značky (`axisHandle`, zachytit jde
+okolí 26 px, i prstem); při tažení se přepočítává profil a těleso. Liší-li se osa nebo nastavení od
+spočtené zátopy (`isStale`), ukáže panel dole lištu s tlačítky „Přepočítat zátopu“ a „Vrátit změny“.
+Za běhu simulace a u existující nádrže body posouvat nejde.
+
+**Porovnání výšek** (`compareHeights`) počítá worker zprávou `heights` vedle zobrazené nádrže, kterou
+nechá být. Po přepočtu na jinou výšku v téže ose, straně a rozlišení porovnání zůstane zobrazené.
+
 ## Simulace protržení – řízení
 
 Worker drží stav řešiče (`sim`) a počítá po dávkách ~100 ms; mezi nimi zpracuje zprávy
@@ -347,7 +356,9 @@ se obnoví (`applyScenario`), viz docs/05.
 2. Worker: `computeReservoirAuto` – obálka hráze + okraj → dlaždice DMR → priority-flood →
    při dotyku okraje zvětšit → výsledek (výšky, úrovně, pořadí, H–A–V, přeliv, geometrie hráze).
 3. Hlavní vlákno: posuvník hladiny = průchod pořadím do `L ≤ h` (bez přepočtu), vykreslení.
-4. Dopady: obálka zátopy → RÚIAN budovy + obce → vzorkování hloubek ve footprintu.
+4. Dopady: obálka zátopy → RÚIAN budovy + obce → vzorkování hloubek ve footprintu; silnice,
+   železnice, mosty a tunely ZABAGED → délka pod hladinou. Po změně hladiny panel upozorní, pro
+   kterou hladinu výsledek platí.
 5. Plnění: povodí ČHMÚ v bodě paty → plocha → analogové stanice → denní řada → simulace;
    paralelně síť DIBAVOD → úsek pod hrází → přítoky, stanice v povodí → mapa a strom toků.
 6. Protržení: worker sestaví 2D úlohu na hrubší mřížce (10–40 m, u velkého dosahu i 80 m) pro

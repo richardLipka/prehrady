@@ -21,6 +21,8 @@ export const LAYERS = {
   vodniTok: { svc: 'ZABAGED_POLOHOPIS', id: 93, fields: 'jmeno,chp,typtoku_k' },
   vodniPlocha: { svc: 'ZABAGED_POLOHOPIS', id: 132, fields: 'jmeno,typ_vp_p' },
   silnice: { svc: 'ZABAGED_POLOHOPIS', id: 79, fields: 'silnice,typsil_p' },
+  most: { svc: 'ZABAGED_POLOHOPIS', id: 73, fields: 'silnice,kod_zelez' },
+  tunel: { svc: 'ZABAGED_POLOHOPIS', id: 74, fields: 'jmeno' },
   zeleznice: { svc: 'ZABAGED_POLOHOPIS', id: 75, fields: 'jmeno,kod_zelez' },
 };
 

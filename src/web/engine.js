@@ -13,10 +13,11 @@ import { usualFailure } from '../core/damBody.js';
 import { damParts, damOutline, damMesh } from '../core/damShape.js';
 import { queryLayer } from '../data/cuzkVector.js';
 import { floodedBuildings, estimatePeople, areaByMunicipality, summarizeBuildings } from '../core/impacts.js';
-import { buildingUse } from '../core/codeLists.js';
+import { buildingUse, roadType } from '../core/codeLists.js';
 import { hazardClass, floodIntensityEnvelope, HAZARD_CLASSES, seriesAt, describeSeries } from '../core/hazard.js';
 import { ArrowLayer, speedColor } from './arrows.js';
-import { createLineTracker, addLines, lineStates, cutSegments, CUT_DEPTH } from '../core/lineTracker.js';
+import { createLineTracker, addLines, lineStates, cutSegments, byRoad, floodedLines, lineName, CUT_DEPTH } from '../core/lineTracker.js';
+import { tiedCrest, heightOption, heightOptions } from '../core/damHeights.js';
 import { createTracker, addFeatures, refreshTracker, depthsAt, trackerSummary, affectedList, objectType } from '../core/buildingTracker.js';
 import { loadStations, watershedAt, siteArea, loadDaily, dailyAvailable } from '../data/hydro.js';
 import { cacheStats, clearTileCache } from '../data/tileCache.js';
@@ -28,7 +29,7 @@ import { findDamSegment, tributarySummary, flowAcross, streamName } from '../cor
 import { loadNet, geomsInBBox, geomsOf } from '../data/riverData.js';
 import { refineFlood, fineBed, shorelines, waterMesh, shoreBand, damSide } from '../core/shoreline.js';
 import { waveMap, waveSurface, waveBuffers } from '../core/waveSurface.js';
-import { store, P, setStatus, setParam, DEFAULT_PARAMS, validParam, applyLang, probeHint } from './store.js';
+import { store, P, setStatus, setParam, DEFAULT_PARAMS, LIMITS, validParam, applyLang, probeHint } from './store.js';
 import { t as tr, say, num, fail } from '../core/i18n.js';
 
 export const fmt = (v, d = 0) => (v == null || !isFinite(v) ? '–' : num(v, d));
@@ -164,14 +165,37 @@ function redrawDam(tmp) {
   const pts = tmp ? [...S.pts, tmp] : S.pts;
   // spočtená klenba má vlastní osu (drawFootprint), z nakreslené zůstane jen tenká čára
   const thin = S.res?.dam.body?.type === 'arch' ? { weight: 2, dashArray: '5 6' } : { weight: 4 };
-  if (pts.length > 1) L.polyline(pts, { color: '#c4312b', ...thin, ...NOINT }).addTo(damLayer);
+  const axis = pts.length > 1 ? L.polyline(pts, { color: '#c4312b', ...thin, ...NOINT }).addTo(damLayer) : null;
   if (tmp && S.pts.length) L.polyline([S.pts[S.pts.length - 1], tmp], { color: '#c4312b', weight: 2, dashArray: '4 4', ...NOINT }).addTo(damLayer);
+  const movable = !S.drawing && !S.existing && pts.length > 1 && S.breakState !== 'running';
   S.pts.forEach((p, i) => {
-    const mk = L.circleMarker(p, { radius: 4, color: '#c4312b', fillOpacity: 1, ...NOINT }).addTo(damLayer);
+    const mk = (movable ? axisHandle(p, i, axis) : L.circleMarker(p, { radius: 4, color: '#c4312b', fillOpacity: 1, ...NOINT })).addTo(damLayer);
     if (!S.existing && i > 0 && i < S.pts.length - 1) mk.bindTooltip(`${tr('lom', 'bend')} ${i}`, { permanent: true, direction: 'right', className: 'vertex-tip', offset: [6, 0] });
   });
-  set({ nPts: S.pts.length });
+  set({ nPts: S.pts.length, axis: axisKey(S.pts) });
   scheduleProfile(tmp);
+}
+const axisKey = (pts) => pts.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`).join(' ');
+/** Bod nové hráze, který jde přetáhnout; profil se přepočítává už během tažení. */
+function axisHandle(p, i, axis) {
+  const icon = L.divIcon({ className: 'dam-handle', iconSize: [26, 26] });
+  return L.marker(p, { icon, draggable: true, autoPan: true, keyboard: false, title: tr('Tažením bod posunete', 'Drag to move the point') })
+    .on('drag', (e) => { S.pts[i] = e.target.getLatLng(); axis.setLatLngs(S.pts); scheduleProfile(); })
+    .on('dragend', () => {
+      redrawDam();
+      updateUrl();
+      status(() => tr('Osa hráze je posunutá.', 'The dam axis has been moved.'));
+    });
+}
+/** Vrátí osu a nastavení, pro které je zátopa spočtená. */
+function restoreDesign() {
+  const { pts, params } = S.computed;
+  S.pts = [...pts];
+  if (P().damType !== params.damType) setParam('mode', usualFailure(params.damType));
+  set((s) => ({ params: { ...s.params, ...params } }));
+  redrawDam();
+  updateUrl();
+  status(() => tr('Hráz je zase taková, pro jakou platí výsledky.', 'The dam is again the one the results are for.'));
 }
 function startDrawing() {
   resetAll();
@@ -264,9 +288,10 @@ function initWorker() {
     if (m.type === 'status') status(m.msg, 'busy');
     else if (m.type === 'error') {
       status(() => tr('Chyba: ', 'Error: ') + say(m.msg), 'error');
-      set((s) => ({ computing: false, existingPending: false, ensemble: s.ensemble?.running ? null : s.ensemble }));
+      set((s) => ({ computing: false, existingPending: false, heights: s.heights?.loading ? { error: () => say(m.msg) } : s.heights, ensemble: s.ensemble?.running ? null : s.ensemble }));
       if (S.breakState === 'running') setBreakState(S.dambreak?.grid ? 'paused' : 'idle');
     } else if (m.type === 'reservoir') onReservoir(m);
+    else if (m.type === 'heights') onHeights(m);
     else if (m.type === 'dambreak-init') onBreakInit(m);
     else if (m.type === 'frame') onFrame(m);
     else if (m.type === 'dambreak-done') onBreakDone(m);
@@ -301,7 +326,7 @@ function resetAll() {
   if (store.get().v3.open) close3D();
   if (V3.view) { V3.view.dispose(); V3.view = null; }
   set((s) => ({
-    computing: false, existingPending: false, res: null, level: null, sharpInfo: null, warnings: [], impacts: null, breakImpacts: null, breakObjects: null,
+    computing: false, existingPending: false, heights: null, res: null, level: null, sharpInfo: null, warnings: [], impacts: null, breakImpacts: null, breakObjects: null,
     ws: null, wsError: null, analogs: [], fill: null, fillBusy: false, trib: null, tribSel: null,
     breakState: 'idle', breakInfo: null, breakT: null, outflow: null, legend: null, shown: null, probeHtml: probeHint, nProbes: 0,
     player: { visible: false, t0: 0, t1: 0, t: 0, playing: false },
@@ -328,6 +353,8 @@ async function loadNadrze() {
 }
 /** Nastavení nové hráze, na kterých závisí spočtená zátopa. */
 export const designOf = (p) => [p.damType, p.height, p.res, p.side].join();
+/** Osa nebo nastavení se od spočtené zátopy liší. */
+export const isStale = (s) => !!s.res?.design && (s.res.design !== designOf(s.params) || s.res.axis !== s.axis);
 
 function loadExisting(n) {
   if (!n) return;
@@ -347,11 +374,13 @@ async function compute() {
   if (S.pts.length < 2) return;
   // otevřený 3D pohled se po přepočtu vrátí se stejným výřezem a kamerou
   const back = store.get().v3.open ? (V3.view?.terrain ? { box: V3.bbox, pose: V3.view.pose() } : {}) : null;
+  const heights = store.get().heights;
   resetAll();
   V3.back = back;
   redrawDam();
   const damLine = S.pts.map((p) => toJtsk(p.lng, p.lat));
-  const side = P().side;
+  const { side, damType, height, res } = P();
+  S.computed = { pts: [...S.pts], line: damLine, axis: axisKey(S.pts), params: { side, damType, height, res }, heights };
   S.existing = null; S.damLine = damLine; S.design = designOf(P()); S.t0 = performance.now(); S.flow = null;
   set({ computing: true });
   const ok = current();
@@ -408,12 +437,13 @@ function onReservoir(m) {
   if (!r.dam.leftTied || !r.dam.rightTied) w.push({ text: () => tr(`Konec hráze (${!r.dam.leftTied ? 'začátek' : ''}${!r.dam.leftTied && !r.dam.rightTied ? ' i ' : ''}${!r.dam.rightTied ? 'konec' : ''}) leží pod korunou – hráz není zavázaná do svahu.`, `Dam end (${!r.dam.leftTied ? 'start' : ''}${!r.dam.leftTied && !r.dam.rightTied ? ' and ' : ''}${!r.dam.rightTied ? 'end' : ''}) lies below the crest – the dam is not tied into the slope.`), level: 'error' });
   if (!r.complete) w.push({ text: () => tr('Zátopa dosáhla okraje dostupných dat (hranice ČR nebo paměťový limit) – výsledek je neúplný.', 'The flood reached the edge of available data (Czech border or memory limit) – the result is incomplete.'), level: 'error' });
   S.level = level;
+  const kept = S.computed?.heights?.data; // porovnání výšek platí dál, změnila-li se jen výška nebo typ
   set({
-    computing: false, existingPending: false, warnings: w, level,
+    computing: false, existingPending: false, warnings: w, level, heights: !existing && kept?.key === heightsKey() ? { data: kept } : null,
     res: {
       curve: r.curve, minLevel: r.curve.h[0], maxLevel: r.maxLevel, crestLevel: r.crestLevel, zFoot: r.zFoot,
       dam: { crestLength: r.dam.crestLength, profile: r.dam.profile, body }, sideMethod: r.sideMethod, flowName: S.flow?.name ?? null,
-      gridRes: r.grid.res, existing, design: existing ? null : S.design,
+      gridRes: r.grid.res, existing, design: existing ? null : S.design, axis: existing ? null : S.computed.axis, height: existing ? null : +S.computed.params.height,
     },
   });
   updateLevel();
@@ -422,6 +452,33 @@ function onReservoir(m) {
   if (V3.back) open3D(V3.back);
   if (m.existing) setTimeout(() => { if (S.overlay) map.fitBounds(S.overlay.getBounds(), { maxZoom: 15 }); }, 800);
 }
+
+// ---------------------------------------------------------------- volba výšky hráze
+/** Pata pod nakreslenou osou: od ní se zadává výška, i když vyklenutá klenba stojí na jiném terénu. */
+const drawnFoot = () => S.res.crestLevel - S.computed.params.height;
+const heightsKey = () => [S.computed.axis, S.res.side, S.res.grid.res].join('|');
+/** Podklady pro heightOption: terén a osa jsou ze spočtené zátopy, čára objemů z vyšší hráze. */
+const heightBase = (d) => ({ curve: d.curve, prof: d.prof, zFoot: drawnFoot(), side: S.res.side, grid: S.res.grid, line: S.computed.line, type: S.res.dam.body.type });
+/** Kam až se porovnává: dvojnásobek spočtené výšky, aspoň o 20 m víc [m]. */
+const heightRange = () => { const h = +S.computed.params.height; return Math.min(LIMITS.height[1], Math.max(2 * h, h + 20)); };
+/** Spočte zátopu za vyšší hrází v téže ose; z ní plynou nádrže pro všechny výšky. */
+function compareHeights() {
+  const r = S.res, foot = drawnFoot(), tied = tiedCrest(r.dam.profile.map(([s, z]) => ({ s, z }))) - foot;
+  const range = heightRange(), top = Math.floor(Math.min(tied, range) * 10) / 10;
+  if (!(top > 3)) { set({ heights: { error: () => tr('Osa hráze nesahá do svahů. Prodlužte ji a zátopu přepočítejte.', 'The dam axis does not reach into the slopes. Extend it and recompute the flood.') } }); return; }
+  S.heightsRun = { top, why: tied <= range ? 'tied' : 'range' };
+  set({ heights: { loading: true } });
+  worker.postMessage({ type: 'heights', run: S.runId, key: heightsKey(), damLine: S.computed.line, opt: { damHeight: top, crestLevel: foot + top, side: r.side, res: r.grid.res } });
+  status(() => tr('Počítám zátopu pro vyšší hráz…', 'Computing the flood for a higher dam…'), 'busy');
+}
+function onHeights({ key, curve, prof, spill, edge, res }) {
+  let { top, why } = S.heightsRun;
+  const foot = drawnFoot();
+  for (const [level, reason] of [[spill, 'spill'], [edge, 'edge'], [tiedCrest(prof), 'tied']]) if (level != null && level - foot < top) { top = Math.floor((level - foot) * 10) / 10; why = reason; }
+  set({ heights: { data: { key, curve, prof, top, why, res } } });
+  status(() => tr('Porovnání výšek je v kroku 2.', 'The comparison of heights is in step 2.'), 'ok');
+}
+function applyHeight(h) { setParam('height', h); return compute(); }
 
 /** Půdorys nové hráze v mapě: kam až sahají paty obou líců, u klenby i její osa. */
 function drawFootprint() {
@@ -1082,6 +1139,18 @@ const IMP_TILE = 1000, IMP_PARALLEL = 4;
 const impTiles = new Map(); // "tx,ty" → features RÚIAN (jen úspěšně stažené)
 let bldRenderer = null;
 const buildingRenderer = () => (bldRenderer ??= L.canvas({ padding: 0.3, tolerance: 3 }));
+/** Čáry zaplavených komunikací do vrstvy S.roads. */
+const drawRoad = (r, segs, tip) => segs.forEach((seg) => L.polyline(seg.map((p) => toWgs(...p).reverse()), { color: r.kind === 'zeleznice' ? '#3b0f70' : '#e31a1c', weight: 5, opacity: 0.9, dashArray: r.kind === 'zeleznice' ? '6 4' : null })
+  .bindTooltip(() => `<b>${esc(lineName(r))}</b>${r.typ ? ` (${esc(roadType(r.typ))})` : ''}<br>${tip()}`).addTo(S.roads));
+/** Silnice, železnice, mosty a tunely kolem nádrže; jiná hladina ve stejném území už nestahuje. */
+async function linesAround(bbox, signal) {
+  if (!covers(S.impLines?.bbox, bbox)) {
+    const get = (layer, where) => queryLayer(layer, bbox, { signal, where });
+    const [silnice, zeleznice, most, tunel] = await Promise.all([get('silnice'), get('zeleznice'), get('most', 'silnice IS NOT NULL OR kod_zelez IS NOT NULL'), get('tunel')]);
+    S.impLines = { bbox, fc: { silnice, zeleznice, most, tunel } };
+  }
+  return S.impLines.fc;
+}
 async function impactsFor(grid, depth, bbox, key, arrival = null) {
   const ok = current();
   S.impAbort?.abort();
@@ -1107,6 +1176,8 @@ async function impactsFor(grid, depth, bbox, key, arrival = null) {
   };
   progress(true);
   try {
+    const level = key === 'impacts' ? S.level : null; // trvalá zátopa; vlna má komunikace v seznamu objektů
+    const linesP = level == null ? null : linesAround(bbox, ac.signal).catch(() => null);
     const obceP = queryLayer('obec', bbox, { signal: ac.signal });
     const queue = [...tiles.entries()];
     const worker = async () => {
@@ -1130,8 +1201,14 @@ async function impactsFor(grid, depth, bbox, key, arrival = null) {
     await Promise.all(Array.from({ length: Math.min(IMP_PARALLEL, total) }, worker));
     if (!ok() || ac.signal.aborted) return;
     if (total && failed === total) throw fail(() => tr('ČÚZK (RÚIAN) neodpovídá – budovy se nepodařilo stáhnout. Zkuste to za chvíli znovu.', 'ČÚZK (RÚIAN) is not responding – buildings could not be downloaded. Try again in a moment.'));
-    const obce = await obceP.catch(() => ({ features: [] }));
-    if (!ok()) return;
+    const obce = await obceP.catch(() => ({ features: [] })), ways = await linesP;
+    if (!ok() || ac.signal.aborted) return;
+    const cut = ways && floodedLines(ways, grid, depth, level);
+    if (level != null) {
+      if (S.roads) map.removeLayer(S.roads);
+      S.roads = L.layerGroup().addTo(map);
+      for (const r of cut?.lines ?? []) drawRoad(r, r.segs, () => `${tr('pod vodou', 'under water')} ${fmt(r.length)} m · max. ${fmt(r.maxD, 1)} m`);
+    }
     const fl = floodedBuildings({ features: [...feats.values()] }, grid, depth, arrival);
     const ppl = estimatePeople(fl);
     const sum = summarizeBuildings(fl);
@@ -1152,7 +1229,7 @@ async function impactsFor(grid, depth, bbox, key, arrival = null) {
       const ts = fl.map((b) => b.arrival).filter((t) => t != null).sort((a, b) => a - b);
       first = { t: ts[0] ?? null, within: [15, 30, 60].map((m) => [m, ts.filter((t) => t <= m * 60).length]) };
     }
-    set({ [key]: { data: { buildings: fl.length, dwellings: ppl.dwellings, people: ppl.people, byDepth: sum.byDepth.slice(1), uses, first, areas: areas.map((o) => [o.nazev, o.area, o.arrival]), failedTiles: failed, tiles: total } } });
+    set({ [key]: { data: { level, roads: level == null ? undefined : cut?.roads ?? null, buildings: fl.length, dwellings: ppl.dwellings, people: ppl.people, byDepth: sum.byDepth.slice(1), uses, first, areas: areas.map((o) => [o.nazev, o.area, o.arrival]), failedTiles: failed, tiles: total } } });
   } catch (e) { if (ok() && !ac.signal.aborted) set({ [key]: { error: () => e.message } }); }
 }
 function impacts() { const { depth, bbox } = depthArray(); impactsFor(S.res.grid, depth, bbox, 'impacts'); }
@@ -1304,20 +1381,11 @@ function publishObjects(tShown = null) {
   if (!S.roads) S.roads = L.layerGroup().addTo(map);
   S.roads.clearLayers();
   for (const r of roads) {
-    for (const seg of cutSegments(r.item, D.hmaxRun, D.firstCut, tShown)) {
-      L.polyline(seg.map((p) => toWgs(...p).reverse()), { color: r.kind === 'zeleznice' ? '#3b0f70' : '#e31a1c', weight: 5, opacity: 0.9, dashArray: r.kind === 'zeleznice' ? '6 4' : null })
-        .bindTooltip(() => `<b>${esc(r.name)}</b>${r.typ ? ` (${esc(r.typ)})` : ''}<br>${tr('přerušeno za', 'cut after')} ${fmtDur(r.t)} · ${tr('zaplaveno', 'flooded')} ${fmt(r.length)} m · max. ${fmt(r.maxD, 1)} m`).addTo(S.roads);
-    }
+    drawRoad(r, cutSegments(r.item, D.hmaxRun, D.firstCut, tShown), () => `${tr('přerušeno za', 'cut after')} ${fmtDur(r.t)} · ${tr('zaplaveno', 'flooded')} ${fmt(r.length)} m · max. ${fmt(r.maxD, 1)} m`);
   }
   const tl = D.tiles;
   set({ breakObjects: {
-    // v seznamu jedna řádka na komunikaci (ZABAGED ji dělí na úseky)
-    roads: Object.values(roads.reduce((acc, { item, ...r }) => {
-      const k = `${r.kind}:${r.name}`, a = acc[k];
-      if (!a) { const p0 = cutSegments(item, D.hmaxRun, D.firstCut, tShown)[0]?.[0] ?? item.pts[0]; acc[k] = { ...r, id: k, x: p0[0], y: p0[1] }; }
-      else { a.length += r.length; a.maxD = Math.max(a.maxD, r.maxD); a.cutNow = a.cutNow || r.cutNow; }
-      return acc;
-    }, {})),
+    roads: byRoad(roads, (item) => cutSegments(item, D.hmaxRun, D.firstCut, tShown)[0]?.[0]),
     summary: { ...trackerSummary(T, now, tShown), t },
     list: affectedList(T, now, tShown),
     tiles: { done: tl.done.size, pending: tl.pending.length + tl.busy, failed: tl.failed },
@@ -1605,6 +1673,7 @@ function setBreakState(st) {
   S.breakState = st;
   if (st === 'running') { stopPlayback(); V3.playT = null; }
   set({ breakState: st });
+  if (!S.existing) redrawDam(); // za běhu simulace osu posouvat nejde
   setupPlayer();
 }
 /** Konec / pozastavení: zpřesnění z polí celého běhu (worker sleduje každý krok, ne jen snímky). */
@@ -1991,7 +2060,8 @@ export const engine = {
   },
   invalidateSize: () => map?.invalidateSize(),
   // hráz
-  startDrawing, finishDrawing, cancelDrawing: () => finishDrawing(true), undoPoint, clearDam, compute, loadExisting,
+  startDrawing, finishDrawing, cancelDrawing: () => finishDrawing(true), undoPoint, clearDam, compute, restoreDesign, loadExisting,
+  compareHeights, applyHeight, canCompareHigher: (d) => d.why === 'range' && heightRange() > d.top + 0.5, heightOption: (d, h, fb) => heightOption(heightBase(d), h, fb), heightOptions: (d, fb) => heightOptions(heightBase(d), d.top, fb),
   paramsChanged: () => scheduleProfile(), hoverProfile,
   damTypeChanged: () => { setParam('mode', usualFailure(P().damType)); scheduleProfile(); },
   // nádrž

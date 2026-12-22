@@ -147,6 +147,12 @@ onmessage = async (e) => {
       if (!wanted()) return;
       lastReservoir = r;
       postReservoir(r, {}, my);
+    } else if (m.type === 'heights') {
+      // zátopa za nejvyšší hrází, která se do osy vejde; nádrž pro 2D model zůstává
+      const r = await computeReservoirAuto(dem, m.damLine, { ...m.opt, onStatus: statusFor(wanted) });
+      if (!wanted()) return;
+      const { curve, spill, complete, edge } = r;
+      post({ type: 'heights', key: m.key, curve, prof: r.dam.profile, spill: spill?.level ?? null, edge: complete ? null : edge.level, res: r.grid.res }, my);
     } else if (m.type === 'existing') {
       await stopSim();
       dem.patches = [];

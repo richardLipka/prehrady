@@ -18,10 +18,13 @@ English (CZ/EN switch in the header or `?lang=en`); the documentation in `docs/`
    a objemů**, upozorní na obtékání hráze nebo přeliv sedlem.
    Navrhne i **těleso hráze**: tloušťku u paty, objem a hmotnost stavby, půdorys v mapě a model
    ve 3D. Jde o předběžný návrh podle základních vzorců ověřený na českých hrázích, ne o statický posudek.
+   Body osy jde v mapě **přetáhnout**. **Porovnání výšek** ukáže objem nádrže, zatopenou plochu, objem hráze
+   a množství vody na 1 m³ hráze pro nižší i vyšší hráze v téže ose.
    U **existujících nádrží** (141 z DIBAVOD A05) se dno pod hladinou dopočte jako syntetická
    batymetrie: údaje A05 s fyzikální kontrolou výkladu prostorů, dno nejhlubší v ose toku
    ZABAGED a bez uzavřených prohlubní, parametry z dávkového zpracování.
-2. **Co se zaplaví:** budovy z RÚIAN (typ, počet bytů → odhad obyvatel) a plocha v obcích.
+2. **Co se zaplaví:** budovy z RÚIAN (typ, počet bytů → odhad obyvatel), silnice I.–III. třídy
+   a železnice s délkou pod vodou (mosty nad hladinou a tunely se nepočítají) a plocha v obcích.
    Budovy se stahují jen pro dlaždice 1 × 1 km zasažené vodou (souběžně, s časovým limitem
    a průběhem), takže výpočet zvládne i údolí s městem (tisíce budov).
 3. **Plnění:** plocha povodí z rozvodnic ČHMÚ, analogová vodoměrná stanice, denní průtoky

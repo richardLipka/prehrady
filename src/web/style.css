@@ -35,6 +35,13 @@ svg.profile .end-bad { fill: none; stroke: var(--danger); stroke-width: 2; }
 svg.profile .hover { stroke: #222; stroke-width: .8; }
 svg.profile text.lbl { fill: #333; font-size: 10px; }
 svg.profile text.crest-lbl { fill: var(--danger); }
+svg.section .ground { fill: #e3d3b4; }
+svg.section .water { fill: #2a6fdb; fill-opacity: .3; }
+svg.section .fill { fill: #a8936a; stroke: #5f5136; }
+svg.section .concrete { fill: #b4b8bb; stroke: #4a5160; }
+svg.section .dim { fill: none; stroke: #333; stroke-width: .8; }
+svg.section text.lbl { fill: #333; }
+.dam-icon { display: block; width: 28px; height: 14px; margin: 1px auto 2px; fill: currentColor; }
 .warn.error { background: #fde8e7; color: #9b1c16; }
 .warn.info { background: #eef3fb; color: #2b4a75; }
 .prof-sum { font-size: 12px; margin: 4px 0; }

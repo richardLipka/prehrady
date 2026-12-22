@@ -115,7 +115,7 @@ function postReservoir(r, extra = {}, rr = run) {
   post({
     type: 'reservoir', ...extra,
     grid: { width: g.width, height: g.height, xmin: g.xmin, ymax: g.ymax, res: g.res, data: g.data },
-    levels: r.levels, order: r.order,
+    levels: r.levels, order: r.order, damLine: r.damLine,
     result: {
       zFoot: r.zFoot, zSeed: r.zSeed, crestLevel: r.crestLevel, maxLevel: r.maxLevel, side: r.side, sideMethod: r.sideTest?.method,
       spill: r.spill, edge: { level: r.edge.level }, curve: r.curve, footXY: r.footXY,
@@ -153,11 +153,11 @@ onmessage = async (e) => {
       // vektory ZABAGED předpřipravené (public/data/nadrze), jinak živý dotaz
       const data = m.dataBase ? await loadDamData(m.dataBase, m.nadrz.id) : null;
       const vector = vectorProvider(data);
-      const { r, damLine } = await prepareExistingDam(dem, m.nadrz, { onStatus: statusFor(wanted), vector });
+      const { r } = await prepareExistingDam(dem, m.nadrz, { onStatus: statusFor(wanted), vector });
       if (vector.stats.live) console.info('live ZABAGED queries:', vector.stats.live, m.nadrz.nazev);
       if (!wanted()) return;
       lastReservoir = r;
-      postReservoir(r, { existing: r.existing, damLine }, my);
+      postReservoir(r, { existing: r.existing }, my);
     } else if (m.type === 'dambreak') {
       if (!lastReservoir) throw fail(() => tr('Nejprve spočítejte nádrž.', 'Compute the reservoir first.'));
       if (ens) ens.cancel = true;

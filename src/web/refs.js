@@ -23,6 +23,16 @@ export const LITERATURE = [
     ['Lehner B. et al. (2011)', 'High-resolution mapping of the world’s reservoirs and dams for sustainable river-flow management', 'Frontiers in Ecology and the Environment 9(9), 494–502', '10.1890/100125'],
     ['Hollister J. W., Milstead W. B., Urrutia M. A. (2011)', 'Predicting maximum lake depth from surrounding topography', 'PLoS ONE 6(9), e25764', '10.1371/journal.pone.0025764'],
   ]],
+  [['Těleso hráze', 'Dam body'], [
+    ['Al-Shadeedi M. B., Hamdi E. J. (2017)', 'Stability evaluation of small concrete gravity dams', 'Journal of Engineering and Sustainable Development 21(5), 15–38', 'https://jeasd.uomustansiriyah.edu.iq/index.php/jeasd/article/download/517/409'],
+    ['AAiT', 'Concrete dams (lecture notes, chapter 3)', 'Addis Ababa Institute of Technology', 'https://aaitcivil.wordpress.com/wp-content/uploads/2013/06/chapter-3_2.pdf'],
+    ['Abraham S. (2007)', 'Finite element method in the context of arch dams – a critical study', ['disertace, University of Calicut', 'PhD thesis, University of Calicut'], 'https://scholar.uoc.ac.in/server/api/core/bitstreams/c6ae55cc-cbed-4f42-bf60-3e474acfda12/content'],
+    ['Varghese B., Saju A., John S. (2014)', 'Finite element analysis of arch dam', 'International Journal of Research in Engineering and Technology 3(7), 180–193', '10.15623/ijret.2014.0307032'],
+    ['Pourbakhshian S., Ghaemian M., Joghataie A. (2016)', 'Shape optimization of concrete arch dams considering stage construction', 'Scientia Iranica 23(1), 21–35', '10.24200/sci.2016.2094'],
+    ['Anupoju S.', 'Design of earthfill dam components', 'The Constructor', 'https://theconstructor.org/water-resources/design-earthfill-dam-components/2301/'],
+    ['David V.', ['Hráze malých vodních nádrží', 'Hráze malých vodních nádrží [Dams of small reservoirs]'], ['přednáška, ČVUT v Praze, Fakulta stavební', 'lecture, Czech Technical University in Prague, Faculty of Civil Engineering'], 'https://storm.fsv.cvut.cz/data/files/p%C5%99edm%C4%9Bty/RSDT/Predn_VD_02_Hraze.pdf'],
+    [['Povodí Labe', 'Elbe River Board'], ['Vodní dílo Vrchlice', 'Vodní dílo Vrchlice [The Vrchlice dam]'], ['informační list', 'leaflet'], 'http://www.pla.cz/planet/public/vodnidila/prehrada_vrchlice.pdf'],
+  ]],
   [['Průlom hráze', 'Dam breach'], [
     ['Froehlich D. C. (1995)', 'Peak outflow from breached embankment dam', 'Journal of Water Resources Planning and Management 121(1), 90–97', '10.1061/(ASCE)0733-9496(1995)121:1(90)'],
     ['Froehlich D. C. (2008)', 'Embankment dam breach parameters and their uncertainties', 'Journal of Hydraulic Engineering 134(12), 1708–1721', '10.1061/(ASCE)0733-9429(2008)134:12(1708)'],

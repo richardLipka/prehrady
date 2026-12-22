@@ -1,8 +1,9 @@
 // Analýza hypotetické přehrady z příkazové řádky (stejné jádro jako webová aplikace).
 //
 //   node tools/analyze.mjs --obec "Nové Heřminovy" --tok Opava --vyska 25 [--pulka 500]
-//        [--lon 17.55 --lat 49.98] [--posun 0] [--res 5] [--protrzeni] [--hodin 3]
+//        [--typ val|zed|klenba] [--lon 17.55 --lat 49.98] [--posun 0] [--res 5] [--protrzeni] [--hodin 3]
 //
+// Typ hráze: sypaný val (výchozí), přímá betonová zeď, betonová klenba.
 // Hráz se umístí kolmo na tok (ZABAGED) v bodě toku nejbližším zadanému bodu
 // (jinak středu obce), --posun posune profil po toku [m] (+ po směru digitalizace).
 
@@ -24,6 +25,8 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, arr) =>
   return acc;
 }, []));
 const H = Number(args.vyska ?? 20), half = Number(args.pulka ?? 600), res = Number(args.res ?? 5);
+const damType = { val: 'fill', zed: 'gravity', klenba: 'arch' }[args.typ ?? 'val'];
+if (!damType) throw new Error('--typ: val, zed nebo klenba');
 
 setDataLoader(async (url) => JSON.parse(await readFile(new URL('../public' + url, import.meta.url), 'utf-8')));
 const dem = new DemProvider({ fetchBytes: cachedFetchBytes, maxTilesInMemory: 96 });
@@ -62,12 +65,14 @@ console.log(`Profil hráze: ${lat.toFixed(5)} N, ${lon.toFixed(5)} E (S-JTSK ${p
 
 // 2) zátopa
 const t0 = Date.now();
-const r = await computeReservoirAuto(dem, damLine, { res, damHeight: H, onStatus: (s) => process.stderr.write(`\r  ${s}`.padEnd(70)) });
+const r = await computeReservoirAuto(dem, damLine, { damType, res, damHeight: H, onStatus: (s) => process.stderr.write(`\r  ${s}`.padEnd(70)) });
 process.stderr.write('\n');
 const level = Math.min(r.crestLevel - 1.5, r.maxLevel); // hladina 1,5 m pod korunou (bezpečnostní převýšení)
 const at = atLevel(r.curve, level);
 console.log(`\nPata hráze ${fmt(r.zFoot, 1)} m n. m., koruna ${fmt(r.crestLevel, 1)}, provozní hladina ${fmt(level, 1)}`);
-console.log(`Hráz: délka v koruně ${fmt(r.dam.crestLength)} m, max. výška ${fmt(r.dam.maxHeight, 1)} m, objem sypané hráze ~${fmt(r.dam.fillVolume / 1e6, 2)} mil. m³, zavázání L/P: ${r.dam.leftTied ? 'ano' : 'NE'}/${r.dam.rightTied ? 'ano' : 'NE'}`);
+console.log(`Hráz: délka v koruně ${fmt(r.dam.crestLength)} m, max. výška ${fmt(r.dam.maxHeight, 1)} m, zavázání L/P: ${r.dam.leftTied ? 'ano' : 'NE'}/${r.dam.rightTied ? 'ano' : 'NE'}`);
+const b = r.dam.body;
+console.log(`Těleso: tloušťka v koruně ${fmt(b.section.crest, 1)} m, u paty ${fmt(b.base, 1)} m, objem ~${fmt(b.volume / 1e3, 1)} tis. m³, hmotnost ~${fmt(b.mass / 1e3, 1)} tis. t${b.wide ? ' (údolí je na klenbu široké)' : ''}`);
 if (r.spill) console.log(`! Přeliv / obtékání při hladině ${fmt(r.spill.level, 2)} m n. m. u bodu ${toWgs(...r.spill.xy).map((v) => v.toFixed(5)).reverse().join(' N, ')} E`);
 console.log(`Nádrž: plocha ${fmt(at.area / 1e4, 1)} ha, objem ${fmt(at.volume / 1e6, 2)} mil. m³ (výpočet ${((Date.now() - t0) / 1000).toFixed(1)} s, DMR ${r.grid.res} m, ${fmt(r.grid.width * r.grid.height / 1e6, 1)} M buněk${r.complete ? '' : ', NEÚPLNÉ'})`);
 console.log('\nČára zatopených ploch a objemů:\n  hladina [m n. m.]   plocha [ha]   objem [mil. m³]');
@@ -116,7 +121,7 @@ if (A) {
 // 5) protržení hráze
 if (args.protrzeni) {
   const hours = Number(args.hodin ?? 3);
-  const sb = await setupDamBreak(dem, r, { level, damLine, res: Number(args.res2d ?? 20), downstreamKm: Number(args.km ?? 12), onStatus: (s) => process.stderr.write(`\r  ${s}`.padEnd(70)) });
+  const sb = await setupDamBreak(dem, r, { level, damLine: r.damLine, res: Number(args.res2d ?? 20), downstreamKm: Number(args.km ?? 12), onStatus: (s) => process.stderr.write(`\r  ${s}`.padEnd(70)) });
   process.stderr.write('\n');
   console.log(`\nProtržení (Froehlich 2008): šířka průlomu ~${fmt(sb.breach.avgWidth)} m, doba vzniku ${fmt(sb.breach.failureTime / 60)} min, Vw = ${fmt(sb.Vw / 1e6, 2)} mil. m³, hb = ${fmt(sb.hb, 1)} m`);
   console.log('Regresní odhady kulminace:', Object.entries(sb.peakEstimates).map(([k, v]) => `${k}: ${fmt(v)} m³/s`).join('; '));

@@ -1,5 +1,6 @@
 // Jednoduché SVG grafy bez závislostí.
 import { t as tr, locale, num } from '../core/i18n.js';
+import { faces } from '../core/damBody.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const el = (tag, attrs = {}, text) => {
@@ -187,6 +188,35 @@ export function profileChart(host, prof, an, o = {}) {
   leg.className = 'legend';
   leg.innerHTML = `<span><i style="background:#b08d5b"></i>${tr('terén (DMR)', 'terrain (DEM)')}</span><span><i style="background:#7d8597"></i>${tr('těleso hráze', 'dam body')}</span><span><i style="background:#c4312b"></i>${tr('koruna', 'crest')}</span>${o.freeboard ? `<span><i style="background:#2a6fdb"></i>${tr('max. hladina', 'max. level')}</span>` : ''}`;
   host.append(leg);
+}
+
+/**
+ * Příčný řez nové hráze v nejvyšším místě, v měřítku: voda vlevo, hráz i s částí pod terénem.
+ * @param {HTMLElement} host
+ * @param {object} body výsledek damBody
+ * @param {number} freeboard převýšení koruny nad hladinou [m]
+ */
+export function sectionChart(host, { type, section, height, foundation, base }, freeboard) {
+  host.innerHTML = '';
+  const W = host.clientWidth || 320, side = 52, top = 18, deep = height + foundation;
+  const k = Math.min((W - 2 * side) / base, 120 / deep); // stejné měřítko vodorovně i svisle
+  const H = Math.ceil(top + deep * k + 38), [u, w] = faces(section, deep);
+  const x = (n) => (W + (u - w) * k) / 2 + n * k, y = (d) => top + d * k;
+  const path = (pts) => `M${pts.map(([n, d]) => `${n.toFixed(1)},${d.toFixed(1)}`).join('L')}Z`;
+  const face = (i, d) => [x(i ? faces(section, d)[1] : -faces(section, d)[0]), y(d)];
+  const m = (v) => `${num(v, v < 20 ? 1 : 0)} m`;
+  const svg = el('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: 'chart section', role: 'img' });
+  svg.append(el('rect', { x: 0, y: y(height), width: W, height: H - 14 - y(height), class: 'ground' }));
+  if (freeboard < height) svg.append(el('path', { d: path([[0, y(freeboard)], face(0, freeboard), face(0, height), [0, y(height)]]), class: 'water' }));
+  svg.append(el('path', { d: path([face(0, deep), face(0, 0), face(1, 0), face(1, Math.min(section.neck, deep)), face(1, deep)]), class: type === 'fill' ? 'fill' : 'concrete' }));
+  // kóty: šířka koruny, výška nad terénem, tloušťka v základové spáře
+  const xh = face(1, height)[0] + 12, yb = y(deep) + 6, [xa] = face(0, deep), [xb] = face(1, deep);
+  svg.append(el('path', { d: `M${xh - 4},${y(0)}h8m-4,0V${y(height)}M${xa},${yb - 4}v8m0,-4H${xb}m0,-4v8`, class: 'dim' }));
+  svg.append(el('text', { x: (face(0, 0)[0] + face(1, 0)[0]) / 2, y: top - 6, 'text-anchor': 'middle', class: 'lbl' }, m(section.crest)));
+  svg.append(el('text', { x: xh + 5, y: y(height / 2) + 3, class: 'lbl' }, m(height)));
+  svg.append(el('text', { x: (xa + xb) / 2, y: yb + 13, 'text-anchor': 'middle', class: 'lbl' }, m(base)));
+  svg.append(el('text', { x: W / 2, y: H - 3, 'text-anchor': 'middle', class: 'axis-label' }, tr('příčný řez v nejvyšším místě, voda vlevo', 'cross-section at the highest point, water on the left')));
+  host.append(svg);
 }
 
 /** Histogram (sloupce). */

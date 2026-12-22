@@ -98,6 +98,7 @@ function View3D() {
   const v3 = useApp((s) => s.v3);
   const exag = useApp((s) => s.params.v3exag);
   const probeMode = useApp((s) => s.probeMode);
+  const hasRes = useApp((s) => !!s.res);
   const host = useRef(null), labels = useRef(null);
   useEffect(() => { engine.attach3D(host.current, labels.current); }, []);
   return (
@@ -111,6 +112,7 @@ function View3D() {
           options={[['auto', tr('nádrž / vlna', 'reservoir / wave')], ['reservoir', tr('před průlomem', 'before breach'), tr('nádrž před průlomem', 'reservoir before the breach')], ['none', tr('bez vody', 'no water')]]} />
         <Field k="v3rivers" type="checkbox" label={tr('přítoky', 'tributaries')} onChange={engine.set3DOverlays} />
         <button className={`ghost${probeMode ? ' on' : ''}`} onClick={() => engine.setProbeMode(!probeMode)} title={tr('Kliknutím do 3D připnete bod s hloubkou', 'Click in 3D to pin a depth point')}>📍 {tr('Připínat body', 'Pin points')}</button>
+        {hasRes && <button className="ghost" onClick={engine.viewDam} title={tr('Pohled na hráz od vzdušní strany', 'View of the dam from downstream')}>{tr('Na hráz', 'To the dam')}</button>}
         <button className="ghost" onClick={engine.open3D} title={tr('Načte výřez podle aktuálního zobrazení 2D mapy', 'Loads the extent of the current 2D map view')}>{tr('Výřez z mapy', 'Extent from map')}</button>
         <span className="grow" />
         <button onClick={engine.close3D} title="Esc">✕ {tr('Zpět na mapu', 'Back to map')}</button>

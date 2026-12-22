@@ -1,5 +1,6 @@
 // 3D pohled (three.js): terén z DMR jako mřížka v EPSG:5514, potažený podkladovou mapou
-// ČÚZK exportovanou přímo v S-JTSK (bez přepočtu), voda jako průsvitná plocha, toky a hráz.
+// ČÚZK exportovanou přímo v S-JTSK (bez přepočtu), voda jako průsvitná plocha, toky a těleso
+// nové hráze (damShape.js).
 // Klidná hladina nádrže je vodorovná síť oříznutá břehovou čárou (setPool), vlna se kreslí na
 // vrcholech terénní mřížky (updateWater), protože se mění s každým snímkem. Převýšení =
 // měřítko osy z celé scény (group.scale.z), takže jeho změna nic nepřepočítává.
@@ -9,6 +10,46 @@ import { waveTriangles } from '../core/waveSurface.js';
 
 /** Vzhled vodní plochy (klidná hladina i vlna). */
 const WATER = { transparent: true, opacity: 0.8, shininess: 90, specular: 0x6688aa, depthWrite: false };
+
+/** Hladký náhodný šum 0–1 v čtverci 1 × 1 s n × n uzly, na okrajích navazuje. */
+function noise(n) {
+  const v = Float32Array.from({ length: n * n }, Math.random), at = (i, j) => v[(j % n) * n + i % n], ease = (t) => t * t * (3 - 2 * t);
+  return (x, y) => {
+    const i = Math.floor(x * n), j = Math.floor(y * n), a = ease(x * n - i), b = ease(y * n - j);
+    return (1 - b) * ((1 - a) * at(i, j) + a * at(i + 1, j)) + b * ((1 - a) * at(i, j + 1) + a * at(i + 1, j + 1));
+  };
+}
+/**
+ * Povrch hráze: dlaždice w × h metrů v barvě `rgb` s jemnou kresbou (zrna velikosti 1/dots dlaždice
+ * a skvrny osmkrát větší, světlost ± grain) a u betonu se spárou mezi bloky a pracovními spárami po
+ * `joint` metrech výšky.
+ */
+function surface(rgb, [w, h], grain, dots, joint) {
+  const N = 256, c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = c.height = N;
+  const img = g.createImageData(N, N), fine = noise(dots), broad = noise(dots / 8);
+  for (let i = 0; i < N * N; i++) {
+    const x = (i % N) / N, y = Math.floor(i / N) / N, k = 1 + grain * (fine(x, y) + broad(x, y) - 1);
+    for (let b = 0; b < 3; b++) img.data[4 * i + b] = rgb[b] * k;
+    img.data[4 * i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  if (joint) {
+    g.fillStyle = 'rgba(40,44,48,.55)'; g.fillRect(0, 0, Math.max(1, 0.12 / w * N), N);
+    g.fillStyle = 'rgba(40,44,48,.28)';
+    for (let y = 0; y < h; y += joint) g.fillRect(0, y / h * N, N, Math.max(1, 0.08 / h * N));
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(1 / w, 1 / h);
+  t.anisotropy = 8; t.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshLambertMaterial({ map: t });
+}
+/** Povrchy hráze v pořadí podle damMesh: návodní líc, koruna, vzdušní líc, průlom. */
+const CONCRETE = () => [surface([163, 168, 171], [15, 8], 0.1, 32, 2), surface([222, 224, 224], [15, 15], 0.08, 64), surface([173, 178, 181], [15, 8], 0.1, 32, 2), surface([128, 134, 138], [8, 8], 0.35, 32)];
+const DAM_LOOK = {
+  fill: () => [surface([157, 150, 139], [16, 16], 0.6, 32), surface([212, 202, 180], [8, 8], 0.25, 64), surface([130, 155, 87], [40, 40], 0.22, 64), surface([139, 115, 85], [12, 12], 0.5, 32)],
+  gravity: CONCRETE, arch: CONCRETE,
+};
 
 export class View3D {
   constructor(host) {
@@ -146,7 +187,7 @@ export class View3D {
     if (!o) return;
     this.world.remove(o);
     o.geometry?.dispose();
-    if (o.material) { o.material.map?.dispose(); o.material.dispose(); }
+    for (const m of [o.material ?? []].flat()) { m.map?.dispose(); m.dispose(); }
     this[name] = null;
   }
 
@@ -402,28 +443,26 @@ export class View3D {
     this.render();
   }
 
-  /** Hráz jako svislá stěna od terénu ke koruně. line [[x,y],…] (5514). */
-  setDam(line, crest) {
-    this._drop('dam');
-    if (!this.terrain || !line || line.length < 2 || !isFinite(crest)) { this.render(); return; }
-    const pos = [];
-    const zc = crest - this.z0;
-    for (let k = 1; k < line.length; k++) {
-      const a = line[k - 1], b = line[k];
-      const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / this.grid.res));
-      for (let s = 0; s < n; s++) {
-        const p = [a[0] + (b[0] - a[0]) * s / n, a[1] + (b[1] - a[1]) * s / n];
-        const q = [a[0] + (b[0] - a[0]) * (s + 1) / n, a[1] + (b[1] - a[1]) * (s + 1) / n];
-        const zp = Math.min(zc, this.heightAt(...p)) - 1, zq = Math.min(zc, this.heightAt(...q)) - 1;
-        const P = [p[0] - this.cx, p[1] - this.cy], Q = [q[0] - this.cx, q[1] - this.cy];
-        pos.push(P[0], P[1], zp, Q[0], Q[1], zq, Q[0], Q[1], zc, P[0], P[1], zp, Q[0], Q[1], zc, P[0], P[1], zc);
+  /**
+   * Těleso nové hráze.
+   * @param {object|null} mesh síť z damMesh s počátkem `origin()`; null = žádné
+   * @param {'fill'|'gravity'|'arch'} [type]
+   */
+  setDam(mesh, type) {
+    if (!mesh || this.dam?.name !== type) this._drop('dam');
+    if (this.terrain && mesh) {
+      const geo = new THREE.BufferGeometry();
+      for (const [k, n] of [['position', 3], ['normal', 3], ['uv', 2]]) geo.setAttribute(k, new THREE.BufferAttribute(mesh[k], n));
+      geo.setIndex(new THREE.BufferAttribute(mesh.index, 1));
+      mesh.groups.forEach(([start, count], i) => geo.addGroup(start, count, i));
+      if (this.dam) { this.dam.geometry.dispose(); this.dam.geometry = geo; }
+      else {
+        this.dam = new THREE.Mesh(geo, DAM_LOOK[type]());
+        this.dam.name = type;
+        this.dam.frustumCulled = false;
+        this.world.add(this.dam);
       }
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.computeVertexNormals();
-    this.dam = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0xb03a2e, side: THREE.DoubleSide }));
-    this.world.add(this.dam);
     this.render();
   }
 
@@ -441,6 +480,33 @@ export class View3D {
     t.z = (this.heightAt(t.x + this.cx, t.y + this.cy) || this.zRange / 2) * this.exag;
     this.controls.target.copy(t);
     this.camera.position.set(t.x, t.y - span * 0.95, t.z + span * 0.75);
+    this.controls.update();
+    this.render();
+  }
+
+  /** Poloha a cíl kamery v EPSG:5514 (z v zobrazeném měřítku) – pro návrat do stejného pohledu. */
+  pose() { return [this.camera.position, this.controls.target].map((p) => p.clone().add(new THREE.Vector3(this.cx, this.cy, this.z0 * this.exag))); }
+  setPose(pose) {
+    [this.camera.position, this.controls.target].forEach((p, i) => p.copy(pose[i]).sub(new THREE.Vector3(this.cx, this.cy, this.z0 * this.exag)));
+    this.controls.update();
+    this.render();
+  }
+
+  /**
+   * Kamera na místo [x, y, z] (5514) šikmo ze směru `from` tak, aby byl vidět úsek široký `width`:
+   * co nejníž, ale nad terénem, který by výhled zakryl.
+   */
+  lookAt([x, y, z], from, width) {
+    const t = new THREE.Vector3(x - this.cx, y - this.cy, (z - this.z0) * this.exag);
+    const dist = 0.6 * width / (Math.tan(this.camera.fov * Math.PI / 360) * Math.min(1.5, this.camera.aspect));
+    const rad = Math.PI / 180, at = ([deg, turn]) => new THREE.Vector3(from[0], from[1], Math.tan(deg * rad)).applyAxisAngle(this.camera.up, turn * rad).normalize().multiplyScalar(dist).add(t);
+    const clear = (p) => {
+      for (let q = 0.1; q <= 1; q += 0.02) { const s = t.clone().lerp(p, q); if (this.surfaceAt(s.x, s.y) * this.exag > s.z) return false; }
+      return true;
+    };
+    this.controls.target.copy(t);
+    const views = [25, 35, 45, 55].flatMap((deg) => [[deg, 35], [deg, -35], [deg, 0]]);
+    this.camera.position.copy(at(views.find((v) => clear(at(v))) ?? [65, 0]));
     this.controls.update();
     this.render();
   }

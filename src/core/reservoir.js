@@ -16,6 +16,7 @@
 
 import { MinHeap } from './heap.js';
 import { rasterizePolyline, samplePolyline, polylineLength } from './rasterize.js';
+import { damBody, archAxis } from './damBody.js';
 import { t as tr, fail } from './i18n.js';
 
 // stav buňky: 0 = nenavštíveno, SEEN = semínko, DAM = bariéra, FROM + k = zaplaveno ze směru k
@@ -135,6 +136,10 @@ export function priorityFlood(grid, state, seeds, o) {
  * @param {{up:number[], down:number[]}} [opt.flow] směr toku přes hráz (DIBAVOD) – pro 'auto'
  * @param {number[]} [opt.seedXY] explicitní bod uvnitř nádrže (pak se strana neurčuje)
  * @param {number} [opt.spillBelow] explicitní kóta pro detekci přelivu (výchozí pata − spillTol)
+ * @param {'fill'|'gravity'|'arch'} [opt.damType] typ nové hráze: spočte se její těleso a klenba se
+ *   vyklene proti vodě (existující hráz má těleso v DMR)
+ * @param {boolean} [opt.bent] `damLine` už je osa vyklenuté klenby
+ * @returns {object} mj. `damLine` = osa, od které se zátopa počítala, a `dam` (damGeometry)
  */
 export function computeReservoir(grid, damLine, opt = {}) {
   const t0 = performance.now();
@@ -210,6 +215,10 @@ export function computeReservoir(grid, damLine, opt = {}) {
     } else sideTest.method = 'spill';
     side = sideTest[1] >= sideTest[-1] ? 1 : -1;
   }
+  if (opt.damType === 'arch' && !opt.bent) {
+    const axis = archAxis(damLine, groundUnder(grid, damLine), crestLevel, side);
+    return { ...computeReservoir(grid, axis, { ...opt, bent: true, crestLevel, side }), sideTest, ms: performance.now() - t0 };
+  }
   const seed = seeds[side];
   if (seed < 0 || state[seed]) throw fail(() => tr('Nelze umístit semínko nádrže vedle hráze.', 'Cannot place the reservoir seed next to the dam.'));
   const zSeed = z[seed];
@@ -242,10 +251,10 @@ export function computeReservoir(grid, damLine, opt = {}) {
   const curve = buildCurve(levels, fl.order, z, grid.cellArea, h0, maxLevel, step);
 
   // 6) geometrie hráze při koruně
-  const dam = damGeometry(grid, damLine, crestLevel, opt);
+  const dam = damGeometry(grid, damLine, crestLevel, opt.damType);
 
   return {
-    grid, levels, order: fl.order, damCells, side, sideTest,
+    grid, levels, order: fl.order, damLine, damCells, side, sideTest,
     zFoot, zSeed, footXY: [fx, fy], crestLevel, maxLevel,
     spill: fl.spill ? { level: spillLevel, xy: grid.center(fl.spill.cell), saddle: grid.center(fl.spill.saddle) } : null,
     edge: fl.edge,
@@ -339,22 +348,20 @@ export function depthAt(res, h) {
   return { depth, cells: n, area: n * grid.cellArea, maxDepth: maxD, cellBBox: bb };
 }
 
+/** Terén pod osou hráze po půl buňce. */
+const groundUnder = (grid, line) => samplePolyline(line, grid.res / 2).map((p) => ({ ...p, z: grid.sample(p.x, p.y) }));
+
 /**
- * Geometrie hráze: podélný profil terénu v ose, délka v koruně, max. výška,
- * zavázání do svahů a orientační objem tělesa sypané hráze (lichoběžník).
+ * Geometrie hráze: podélný profil terénu v ose, délka v koruně, max. výška, zavázání do svahů
+ * a u nové hráze (`type`) rozměry a hmotnost jejího tělesa (damBody.js).
  */
-export function damGeometry(grid, damLine, crestLevel, opt = {}) {
-  const b = opt.crestWidth ?? 6;              // šířka koruny [m]
-  const m = (opt.slopeUp ?? 2.5) + (opt.slopeDown ?? 2.2); // sklony svahů 1:m
-  const step = grid.res / 2;
-  const prof = samplePolyline(damLine, step).map((p) => ({ ...p, z: grid.sample(p.x, p.y) }));
-  let crestLen = 0, maxH = 0, vol = 0;
+export function damGeometry(grid, damLine, crestLevel, type) {
+  const prof = groundUnder(grid, damLine);
+  let crestLen = 0, maxH = 0;
   for (let i = 1; i < prof.length; i++) {
-    const ds = prof[i].s - prof[i - 1].s;
     const h = Math.max(0, crestLevel - (prof[i].z + prof[i - 1].z) / 2);
-    if (h > 0) crestLen += ds;
+    if (h > 0) crestLen += prof[i].s - prof[i - 1].s;
     maxH = Math.max(maxH, h);
-    vol += (b * h + 0.5 * m * h * h) * ds;
   }
   const first = prof[0], last = prof[prof.length - 1];
   return {
@@ -362,7 +369,7 @@ export function damGeometry(grid, damLine, crestLevel, opt = {}) {
     totalLength: polylineLength(damLine),
     crestLength: crestLen,
     maxHeight: maxH,
-    fillVolume: vol,
+    body: type ? damBody(type, prof, crestLevel) : null,
     leftTied: first.z >= crestLevel,
     rightTied: last.z >= crestLevel,
   };

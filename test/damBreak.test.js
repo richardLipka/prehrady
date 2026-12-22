@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Grid } from '../src/core/grid.js';
-import { computeReservoir } from '../src/core/reservoir.js';
+import { computeReservoir, atLevel } from '../src/core/reservoir.js';
 import { rasterizePolyline, stationing } from '../src/core/rasterize.js';
 import { drainage } from '../src/core/valley.js';
 import { setupDamBreak, settleShore, departures, modelArea } from '../src/core/damBreak.js';
@@ -189,6 +189,21 @@ test('navržená hráz (těleso v DMR není): průlom jen v ose jako dřív', as
     const j = r.grid.indexOf(...sb.grid.center(i));
     assert.ok(j >= 0 && r.levels[j] <= LEVEL);
   }
+});
+
+test('navržená klenba: v 2D modelu stojí voda za její vyklenutou osou a průlom je v ní', async () => {
+  const g = await designedDem.getGrid([-400, -100, 400, 1300], 5);
+  const r = computeReservoir(g, LINE, { crestLevel: CREST, damType: 'arch' });
+  assert.ok(Math.max(...r.damLine.map((p) => p[1])) > AXIS_Y + 40, 'vzepětí čtvrtina rozpětí 240 m');
+  const sb = await setupDamBreak(designedDem, r, { ...opt, damLine: r.damLine, mode: 'instant' });
+  const axis = new Set(rasterizePolyline(sb.grid, r.damLine).cells), b = sb.solver.breaches[0];
+  assert.ok(b.cells.length > 0 && b.cells.every((c) => axis.has(c)));
+  const V = atLevel(r.curve, LEVEL).volume;
+  assert.ok(Math.abs(sb.initialVolume / V - 1) < 0.05, `${sb.initialVolume} m³ proti ${V}`);
+  // mezi klenbou a její spojnicí (vzdušní strana) je na začátku sucho
+  const s = sb.solver;
+  for (let i = 0; i < s.h.length; i++) if (s.h[i] > 0) assert.ok(sb.grid.center(i)[1] > 0.5 * AXIS_Y);
+  assert.equal(s.h[sb.grid.indexOf(0, AXIS_Y + 20)], 0);
 });
 
 /** Výpočet do času t; hloubky a odteklá voda se berou jen ze zobrazené oblasti. */

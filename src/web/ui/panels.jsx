@@ -1,12 +1,13 @@
 // Panely postupu: 1 hráz → 2 nádrž → 3 dopady → 4 přítok a plnění → 5 protržení.
 import { Fragment, useMemo, useState } from 'react';
 import { useApp, store, LIMITS, validParam } from '../store.js';
-import { engine, fmt, fmtDur, fmtKm, tribColor } from '../engine.js';
+import { engine, designOf, fmt, fmtDur, fmtKm, tribColor } from '../engine.js';
 import { atLevel } from '../../core/reservoir.js';
 import { HAZARD_CLASSES } from '../../core/hazard.js';
 import { damType } from '../../core/codeLists.js';
+import { damBody, displacedWater } from '../../core/damBody.js';
 import { streamName } from '../../core/riverNet.js';
-import { lineChart, histogram, profileChart } from '../charts.js';
+import { lineChart, histogram, profileChart, sectionChart } from '../charts.js';
 import { Chart, Field, Choice, Stats, Warn, Spinner, Impacts } from './common.jsx';
 import { t as tr, say, plural } from '../../core/i18n.js';
 
@@ -28,12 +29,45 @@ export function DamPanel() {
   );
 }
 
+/** Typy nové hráze: [hodnota, název, popis, ikona] – řez, u klenby půdorys. */
+const DAM_KINDS = () => [
+  ['fill', tr('sypaný val', 'embankment'), tr('Hráz ze zeminy, nad 60 m výšky z kamene: vodě odolá svou tíhou, líce má proto velmi pozvolné', 'A dam of earth, or of rock when over 60 m high: its weight withstands the water, so the faces are very gentle'), <polygon points="1,13 12,3 16,3 27,13" />],
+  ['gravity', tr('betonová zeď', 'concrete wall'), tr('Přímá tížná hráz: vodě odolá svou tíhou, u paty je široká 0,8 své výšky', 'A straight gravity dam: its weight withstands the water, the base is 0.8 of the height wide'), <polygon points="9,1 13,1 13,4 20,13 9,13" />],
+  ['arch', tr('betonová klenba', 'concrete arch'), tr('Skořepina parabolicky vyklenutá proti vodě: tlak vody přenáší do svahů, proto stačí tenká; hodí se do úzkých údolí', 'A shell curved as a parabola against the water: it carries the water pressure into the slopes, so it can be thin; suits narrow valleys'), <path d="M1,12 Q14,-7 27,12 L23.5,13 Q14,-2 4.5,13 Z" />],
+];
+const kindName = (type) => DAM_KINDS().find(([k]) => k === type)[1];
+/** Objem nebo hmotnost hráze zaokrouhleně, od milionu v milionech. */
+const rounded = (v, unit) => (v >= 1e6 ? `${fmt(v / 1e6, 2)} ${tr('mil.', 'M')} ${unit}` : `${fmt(+v.toPrecision(3))} ${unit}`);
+const width = (m) => fmt(m, m < 20 ? 1 : 0);
+/** Rozměry tělesa nové hráze jako řádky tabulky. */
+const bodyRows = (b) => [
+  [tr('Tloušťka v koruně / u paty', 'Thickness at the crest / at the base'), `${width(b.section.crest)} / ${width(b.base)} m`],
+  [tr('Objem hráze', 'Dam volume'), rounded(b.volume, 'm³')],
+  [tr('Hmotnost hráze', 'Dam mass'), rounded(b.mass, 't')],
+];
+/** Předběžný návrh tělesa nad terénem v nakreslené ose. */
+function DamBody() {
+  const type = useApp((s) => s.params.damType);
+  const fb = useApp((s) => s.params.freeboard);
+  const p = useApp((s) => s.profile);
+  const b = useMemo(() => (p?.an?.crestLevel ? damBody(type, p.prof, p.an.crestLevel, true) : null), [p, type]);
+  if (!b) return null;
+  return (
+    <>
+      <Chart deps={[b, fb]} draw={(el) => sectionChart(el, b, +fb)} />
+      <Stats rows={bodyRows(b)} />
+      {b.wide && <Warn level="info">{tr(`Údolí je na klenbu široké: rozpětí je ${fmt(b.span / b.height, 1)}násobek výšky, klenba se hodí nejvýš do pětinásobku. Vodu by tu držela hlavně vlastní tíha, vhodnější je přímá zeď.`, `The valley is wide for an arch: the span is ${fmt(b.span / b.height, 1)} times the height, an arch suits at most five times. Its own weight would have to hold most of the water here, a straight wall is a better choice.`)}</Warn>}
+    </>
+  );
+}
+
 function NewDam() {
   const drawing = useApp((s) => s.drawing);
   const nPts = useApp((s) => s.nPts);
   const computing = useApp((s) => s.computing);
   const breakRunning = useApp((s) => s.breakState === 'running');
   const hasRes = useApp((s) => !!s.res && !s.res.existing);
+  const changed = useApp((s) => !!s.res?.design && s.res.design !== designOf(s.params));
   return (
     <>
       {drawing ? (
@@ -55,6 +89,8 @@ function NewDam() {
           </div>
         </>
       )}
+      <Field k="damType" label={tr('Typ hráze', 'Dam type')} onChange={engine.damTypeChanged}
+        options={DAM_KINDS().map(([k, name, tip, icon]) => [k, <><svg className="dam-icon" viewBox="0 0 28 14" aria-hidden="true">{icon}</svg>{name}</>, tip])} />
       <div className="grid2">
         <Field k="height" label={tr('Výška hráze nad patou [m]', 'Dam height above the toe [m]')} type="number" step="0.5" onChange={engine.paramsChanged} help={tr('Výška koruny nad nejnižším bodem terénu v ose', 'Crest height above the lowest terrain point on the axis')} />
         <Field k="freeboard" label={tr('Bezpečnostní převýšení [m]', 'Freeboard [m]')} type="number" step="0.1" onChange={engine.paramsChanged} help={tr('Rozdíl koruny a výchozí hladiny', 'Difference between the crest and the default water level')} />
@@ -64,9 +100,11 @@ function NewDam() {
           options={[['auto', 'auto', tr('podle směru toku, jinak terénu', 'by flow direction, otherwise terrain')], ['1', tr('vlevo', 'left'), tr('vlevo od osy (ve směru kreslení)', 'left of the axis (in drawing direction)')], ['-1', tr('vpravo', 'right'), tr('vpravo od osy (ve směru kreslení)', 'right of the axis (in drawing direction)')]]} />
       </div>
       <Profile />
+      <DamBody />
       <button className="primary" disabled={nPts < 2 || drawing || computing || breakRunning} onClick={engine.compute}>
         {computing ? <><Spinner /> {tr('Počítám zátopu…', 'Computing the flood…')}</> : hasRes ? tr('Přepočítat zátopu', 'Recompute the flood') : tr('Spočítat zátopu', 'Compute the flood')}
       </button>
+      {changed && !computing && <p className="hint center">{tr('Zobrazená zátopa platí pro předchozí nastavení.', 'The displayed flood is for the previous settings.')}</p>}
       {nPts < 2 && !drawing && <p className="hint center">{tr('Nejprve nakreslete hráz (alespoň 2 body).', 'First draw a dam (at least 2 points).')}</p>}
     </>
   );
@@ -140,7 +178,8 @@ export function ReservoirPanel() {
   const locked = useApp((s) => s.breakState === 'running'); // vlna se počítá pro hladinu při spuštění
   if (!r) return null;
   const at = atLevel(r.curve, level);
-  const e = r.existing;
+  const e = r.existing, body = r.dam.body;
+  const under = body?.type === 'fill' ? displacedWater(body.section, r.dam.profile, r.crestLevel, level) : 0;
   const presets = e
     ? [[tr('stálá', 'dead storage'), e.official.kota_stal], [tr('zásobní', 'conservation'), e.official.kota_zas], [tr('ovl. retence', 'flood control'), e.official.kota_ovl]]
     : [[tr('koruna − převýšení', 'crest − freeboard'), r.crestLevel - +fb], [tr('max. bez přelivu', 'max. without spill'), r.maxLevel]];
@@ -166,13 +205,15 @@ export function ReservoirPanel() {
       </div>
       <Stats rows={[
         [tr('Objem nádrže', 'Reservoir volume'), `${fmt(at.volume / 1e6, 3)} ${MIL()}`],
+        under > 0.005 * at.volume && [tr('z toho zabere návodní svah hráze', 'of which the upstream dam face takes up'), `${fmt(under / 1e6, 3)} ${MIL()} (${fmt(100 * under / at.volume, under < 0.1 * at.volume ? 1 : 0)} %)`],
         [tr('Zatopená plocha', 'Flooded area'), `${fmt(at.area / 1e4, 1)} ha`],
         [tr('Hloubka u hráze', 'Depth at the dam'), `${fmt(level - r.zFoot, 1)} m`],
         [e ? tr('Dno u hráze (syntetické)', 'Bed at the dam (synthetic)') : tr('Pata hráze (koryto)', 'Dam toe (channel)'), `${fmt(r.zFoot, 2)} ${MNM()}`],
         [tr('Koruna hráze', 'Dam crest'), `${fmt(r.crestLevel, 2)} ${MNM()}`],
         [tr('Max. hladina bez přelivu', 'Max. level without spill'), `${fmt(r.maxLevel, 2)} ${MNM()}`],
         [tr('Délka hráze v koruně', 'Dam crest length'), `${fmt(r.dam.crestLength)} m`],
-        !e && [tr('Objem sypané hráze (orient.)', 'Embankment fill volume (approx.)'), `${fmt(r.dam.fillVolume / 1e6, 2)} ${MIL()}`],
+        body && [tr('Typ hráze', 'Dam type'), kindName(body.type)],
+        ...(body ? bodyRows(body) : []),
         !e && [tr('Strana nádrže', 'Reservoir side'), r.sideMethod === 'flow' ? tr(`proti proudu${r.flowName ? ` (${r.flowName})` : ''} – směr toku DIBAVOD`, `upstream${r.flowName ? ` (${r.flowName})` : ''} – DIBAVOD flow direction`) : SIDE()[r.sideMethod] ?? tr('zadaná ručně', 'set manually')],
       ]} />
       <Field k="sharp" type="checkbox" label={tr('Ostrý okraj podle DMR 5G (2 m) a břehová čára', 'Sharp edge from DMR 5G (2 m) and shoreline')} onChange={engine.setSharp} />

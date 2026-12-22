@@ -3,6 +3,7 @@
 // nebo referenčně stálý objekt (pole, objekt vytvořený jen při změně).
 import { useSyncExternalStore } from 'react';
 import { setLangCore, t } from '../core/i18n.js';
+import { DAM_TYPES } from '../core/damBody.js';
 
 /** Výchozí jazyk: ?lang= v adrese, uložená volba, jinak podle prohlížeče (cs/sk → čeština). */
 function initialLang() {
@@ -43,7 +44,7 @@ export function createStore(initial) {
 
 export const DEFAULT_PARAMS = {
   // hráz
-  height: 20, freeboard: 1.5, res: 5, side: 'auto',
+  damType: 'fill', height: 20, freeboard: 1.5, res: 5, side: 'auto',
   // nádrž
   sharp: true,
   // plnění
@@ -55,8 +56,9 @@ export const DEFAULT_PARAMS = {
 };
 /** Meze číselných parametrů [od, do]. */
 export const LIMITS = { height: [2, 150], freeboard: [0, 10], evap: [0, 2000], km: [2, 60], hours: [0.5, 48] };
-/** Povolená hodnota parametru: mimo meze → nejbližší mez, prázdná nebo nečíselná → výchozí. */
+/** Povolená hodnota parametru: mimo meze → nejbližší mez, prázdná, nečíselná nebo neznámý typ hráze → výchozí. */
 export function validParam(k, v) {
+  if (k === 'damType') return DAM_TYPES.includes(v) ? v : DEFAULT_PARAMS.damType;
   if (!LIMITS[k]) return v;
   const [lo, hi] = LIMITS[k], x = String(v ?? '').trim() === '' ? NaN : +v;
   return isFinite(x) ? Math.min(hi, Math.max(lo, x)) : DEFAULT_PARAMS[k];

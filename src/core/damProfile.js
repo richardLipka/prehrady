@@ -38,6 +38,7 @@ function segmentsIntersect(a, b, c, d) {
  * @param {number} o.damHeight výška hráze nad patou (pata = nejnižší bod terénu na ose)
  * @param {number} [o.crestLevel] pevná kóta koruny (má přednost před damHeight)
  * @param {number} [o.freeboard] bezpečnostní převýšení – kreslí se max. hladina
+ * @param {boolean} [o.arch] klenba: lomy osy nahradí oblouk, takže na nich nezáleží
  * @returns {{crestLevel, zFoot, zMax, maxHeight, crestLength, bodies, vertices, segments, warnings:{level:'error'|'warn'|'info', text:string}[]}}
  */
 export function analyzeDamProfile(line, prof, o) {
@@ -100,8 +101,9 @@ export function analyzeDamProfile(line, prof, o) {
     const pv = prof.reduce((best, p) => (Math.abs(p.s - vertices[i].s) < Math.abs(best.s - vertices[i].s) ? p : best), prof[0]);
     const hv = crest - pv.z;
     vertices[i].height = hv;
+    if (o.arch) continue;
     if (ang > 120) warnings.push({ level: 'error', text: tr(`Lom ${i}: osa se stáčí o ${f(ang, 0)}° – vrací se téměř zpět, tělesa obou segmentů se překrývají.`, `Bend ${i}: the axis turns by ${f(ang, 0)}° – it almost doubles back and the bodies of both segments overlap.`) });
-    else if (ang > 25 && hv > 0) warnings.push({ level: ang > 60 ? 'warn' : 'info', text: tr(`Lom ${i} o ${f(ang, 0)}° leží v tělese hráze (výška ${f(hv, 1)} m) – svahy se na vnitřní straně lomu překrývají a na vnější se rozevírají, kubatura je jen orientační. ${ang > 60 ? 'Ostrý lom je staticky nevhodný, zvažte oblouk nebo přímou osu.' : ''}`, `Bend ${i} of ${f(ang, 0)}° lies in the dam body (height ${f(hv, 1)} m) – the slopes overlap on the inner side and open up on the outer side, the fill volume is only approximate. ${ang > 60 ? 'A sharp bend is structurally unsuitable, consider an arc or a straight axis.' : ''}`) });
+    else if (ang > 25 && hv > 0) warnings.push({ level: ang > 60 ? 'warn' : 'info', text: tr(`Lom ${i} o ${f(ang, 0)}° leží v tělese hráze (výška ${f(hv, 1)} m) – líce se na vnitřní straně lomu překrývají a na vnější rozevírají, objem hráze je jen orientační. ${ang > 60 ? 'Ostrý lom je staticky nevhodný, zvažte oblouk nebo přímou osu.' : ''}`, `Bend ${i} of ${f(ang, 0)}° lies in the dam body (height ${f(hv, 1)} m) – the faces overlap on the inner side and open up on the outer side, the dam volume is only approximate. ${ang > 60 ? 'A sharp bend is structurally unsuitable, consider an arc or a straight axis.' : ''}`) });
   }
   for (let i = 0; i < line.length - 1; i++) for (let j = i + 2; j < line.length - 1; j++) {
     if (segmentsIntersect(line[i], line[i + 1], line[j], line[j + 1])) warnings.push({ level: 'error', text: tr(`Segmenty ${i + 1} a ${j + 1} se kříží.`, `Segments ${i + 1} and ${j + 1} cross.`) });

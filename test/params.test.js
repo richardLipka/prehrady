@@ -8,3 +8,7 @@ test('parametry: mimo meze platí nejbližší mez, prázdné nebo nečíselné 
   assert.deepEqual(['', ' ', 'abc', null, undefined].map((v) => validParam('hours', v)), Array(5).fill(DEFAULT_PARAMS.hours));
   assert.equal(validParam('mode', 'instant'), 'instant'); // volby bez mezí se nemění
 });
+
+test('parametry: neznámý typ hráze (starší nebo ručně upravený odkaz) → sypaná', () => {
+  assert.deepEqual(['arch', 'gravity', 'fill', 'xyz', undefined].map((v) => validParam('damType', v)), ['arch', 'gravity', 'fill', 'fill', 'fill']);
+});

@@ -10,7 +10,7 @@
 import { InertialSolver } from './inertial.js';
 import { rasterizePolyline, stationing } from './rasterize.js';
 import { CREST_WIDTH, FACE_SLOPE } from './valley.js';
-import { froehlich2008, peakOutflowEstimates } from './breach.js';
+import { froehlich2008, breachBottom, peakOutflowEstimates } from './breach.js';
 import { atLevel } from './reservoir.js';
 import { t as tr, num } from './i18n.js';
 
@@ -242,8 +242,7 @@ export async function setupDamBreak(dem, reservoir, o) {
     breach = { ...breach, bottomWidth: breach.bottomWidth * o.widthFactor, avgWidth: breach.avgWidth * o.widthFactor };
   }
   if (o.timeFactor) breach = { ...breach, failureTime: breach.failureTime * o.timeFactor };
-  // dno průlomu ve vzdálenosti dist od paty: lichoběžník (dno bottomWidth, svahy 1:sideSlope)
-  const zTrap = (dist) => reservoir.zFoot + Math.max(0, dist - breach.bottomWidth / 2) / breach.sideSlope;
+  const zTrap = (dist) => breachBottom(breach, reservoir.zFoot, dist);
   const zEnd = cells.map((c, k) => {
     let dist;
     if (existing) dist = Math.abs(sCell[k] - sF);

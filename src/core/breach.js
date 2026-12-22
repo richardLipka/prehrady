@@ -26,6 +26,9 @@ export function froehlich2008({ volume, height, mode = 'overtopping' }) {
   return { avgWidth: B, bottomWidth: bottom, sideSlope: z, failureTime: tf };
 }
 
+/** Kóta dna hotového průlomu ve vzdálenosti `dist` od jeho středu: lichoběžník se stěnami 1:sideSlope. */
+export const breachBottom = ({ bottomWidth, sideSlope }, zFoot, dist) => zFoot + Math.max(0, dist - bottomWidth / 2) / sideSlope;
+
 /** Regresní odhady kulminačního průtoku [m³/s]. V [m³], h [m] = hloubka vody nad dnem průlomu. */
 export function peakOutflowEstimates(V, h) {
   return {

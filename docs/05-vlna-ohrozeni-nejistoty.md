@@ -27,7 +27,7 @@ aplikaci z toho plyne:
 
 **Strop průtoku hranou.** Bez advekčního členu rovnice neznají kritický průtok. V ustáleném
 stavu platí ∂η/∂x = −S_f, hladina tedy zastupuje čáru energie a výtok z nádrže nic
-neomezí. Když řešič hlídá jen kladnost hloubek, teče průlomem až asi třikrát víc vody,
+neomezí. Když řešič hlídá jen kladnost hloubek, teče průlomem až 3,5krát víc vody,
 než při dané hladině připouští kritický průtok, a v bystřinném proudění (Fr > 1) se
 hloubky rozkmitají. Řešič (`inertial.js`) proto tok hranou omezuje; h_f je hloubka proudění na hraně:
 
@@ -48,28 +48,36 @@ není součástí aplikace) a s empirickými vztahy z [01-reserse.md](01-reserse
 
 | Nádrž | úplné SWE, 1. / 2. řád | původní strop | jen kladnost | současný strop | Froehlich 1995 (rozpětí vztahů) |
 |---|---|---|---|---|---|
-| Hostivař | 863 / 881 | 820 | 1 144 | 920 | 1 020 (997–2 023) |
-| Žlutice | 3 379 / 3 678 | 3 661 | 4 694 | 3 733 | 3 694 (3 440–6 598) |
-| Klíčava (okamžitý průlom) | 14 888 / 15 738 | 14 606 | 22 986 | 16 596 | 5 232 (3 489–12 788) |
-| Janov (okamžitý průlom) | 12 452 / 13 289 | 12 029 | 16 092 | 11 188 | 4 511 (1 955–21 538) |
-| Jirkov | 3 718 / 4 191 | 3 718 | 5 386 | 4 007 | 4 884 (2 183–21 562) |
-| Souš | 1 359 / 1 425 | 1 946 | 2 620 | 1 608 | 2 520 (2 348–5 331) |
-| Josefův Důl | 4 096 / 4 104 | 5 775 | 9 256 | 4 300 | 8 770 (5 519–18 479) |
-| odchylka od průměru SWE | | −7 až +41 % | +25 až +126 % | −13 až +16 % | |
+| Hostivař | 915 / 985 | 872 | 1 249 | 938 | 1 020 (997–2 023) |
+| Žlutice | 3 739 / 4 260 | 3 972 | 4 811 | 4 045 | 3 694 (3 440–6 598) |
+| Klíčava (okamžitý průlom) | 12 452 / 14 022 | 13 416 | 19 688 | 14 294 | 5 232 (3 489–12 788) |
+| Janov (okamžitý průlom) | 11 651 / 12 495 | 12 095 | 16 091 | 11 352 | 4 511 (1 955–21 538) |
+| Jirkov | 3 749 / 3 971 | 3 306 | 4 843 | 3 925 | 3 926 (2 030–15 566) |
+| Souš | 2 069 / 2 059 | 2 110 | 3 045 | 2 277 | 2 037 (2 037–3 881) |
+| Josefův Důl | 12 315 / 13 234 | 10 447 | 16 376 | 12 853 | 8 770 (5 519–18 479) |
+| odchylka od průměru SWE | | −18 až +2 % | +20 až +49 % | −6 až +10 % | |
 
-Froehlichův vztah platí pro sypané hráze; okamžitý průlom betonové nebo zděné hráze dává
-i v úplných rovnicích kulminaci asi třikrát vyšší. U Souše a Josefova Dolu drží výtok pod
-empirickými vztahy tvar průlomu na síti (pod hrází zůstává práh), ne strop. Co zůstává
-nepřesné:
+Froehlichův vztah platí pro sypané hráze; při okamžitém průlomu betonové nebo zděné hráze
+(Klíčava, Janov) dávají i úplné rovnice 2,4–2,8násobek. U sypaných hrází vychází kulminace
+v rozpětí empirických vztahů, jen Hostivař těsně pod ním.
+
+Průměrná odchylka od úplných rovnic je 4 % (s původním stropem 6–7 %, jen s kladností 34 %).
+Původní strop podhodnotil Jirkov a Josefův Důl o 14 a 18 %, a přitom pouštěl průlomem až
+1,6násobek kritického průtoku. Současný strop fyzikální mez nepřekročí a příchod vlny do údolí
+je u všech sedmi nádrží blíž úplným rovnicím (Žlutice o 3 min dřív místo o 8 min, Janov o 6 min
+později místo o 7 min). Co zůstává nepřesné:
 
 - na jemnější síti (10 a 5 m; ověřeno na prvních třech nádržích) vychází kulminace
-  o 10–26 % nad úplnými rovnicemi;
+  o 5–22 % nad úplnými rovnicemi (s původním stropem −11 až +8 %);
+- průlom zatopený vodou, která v plochém údolí neodteče, propustí víc: bez advekce chybí pokles
+  hladiny potřebný na rozběh proudu. Rožmberk 1 273 místo 1 011–1 059 m³/s, Skalka 1 038 místo
+  713–795 m³/s (s původním stropem 1 437 a 1 003);
 - nad Fr = 1 teče voda pomaleji, než má: ve strmém údolí pod Janovem dorazí vlna do 4 km
-  za 12,5 min místo 8–9 min (s původním stropem za 16 min).
+  za 12,7 min místo 9 min (s původním stropem za 16 min).
 
-Výpočet je o 22–43 % delší než s původním stropem, protože kroků je o 4–24 % víc a každý
-stojí víc (výchozí nastavení 4 h, 20 m, 12 km: Hostivař 16 s místo 13 s, Žlutice 53 s místo
-37 s, Klíčava 94 s místo 70 s). Chování hlídají testy v `test/inertial.test.js`.
+Výpočet je o 9–22 % delší než s původním stropem, protože kroků je o několik procent víc
+a každý stojí víc (výchozí nastavení 4 h, 20 m, 12 km, šest výpočtů souběžně: Hostivař 22 s
+místo 18 s, Žlutice 74 s místo 68 s, Klíčava 94 s místo 81 s). Chování hlídají testy v `test/inertial.test.js`.
 
 ## 2. Nejvyšší stav při klesání hladiny (kulminace)
 

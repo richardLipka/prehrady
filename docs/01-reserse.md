@@ -144,8 +144,8 @@ hladiny: kóty A05, hladina při skenování, maximum a střed rozsahu:
 | kontrola | výsledek |
 |---|---|
 | zátopa prostým šířením po buňkách ze semínka proti priority-floodu | plocha i objem shodné (0,000 %) |
-| objem z čáry H–A–V proti přímému součtu hloubek přes buňky | medián 0 %, nejvýš 0,11 % |
-| plocha z čáry (mezi uzly interpolovaná) proti přímému součtu | medián 0,01 %, nejvýš 1,4 % |
+| objem z čáry H–A–V proti přímému součtu hloubek přes buňky | medián 0 %, nejvýš 0,05 % |
+| plocha z čáry (mezi uzly interpolovaná) proti přímému součtu | medián 0,01 %, nejvýš 0,5 % |
 | čára roste s hladinou | 141 ze 141 |
 | okraj na mřížce 2 m (kap. 4.4) proti síti 5 m, 9 nádrží | objem do 1 %, plocha většinou do 0,7 % |
 
@@ -199,28 +199,60 @@ přímo jako voda nad terénem, hráz je vypálena do DMR a průlom snižuje kor
 **Průlom existující hrází** (`src/core/damBreak.js`). U nakreslené hráze je v DMR jen osa
 zvednutá na korunu, u existující hráze celé těleso (koruna, návodní a vzdušní líc). Snížení
 samotné osy proto odtok neotevřelo: voda narazila na líc vedle ní.
+- Střed průlomu leží tam, kde hráz přetíná údolí (`valleyCrossing`): v pásu pod hrází je to místo,
+  které se odvodňuje nejníž. Ke stejnému místu vede i nejhlubší dno nádrže (kap. 4.5).
 - `damBodyCut` prořízne lichoběžník průlomu celým příčným řezem tělesa. Od osy vede po
   normálách paprsky a buňky nad profilem průlomu sníží na jeho kótu.
 - Paprsek končí, když terén klesne pod profil průlomu, ve vzdálenosti 10 m + 3 × (koruna − dno
   průlomu), nebo na patě vzdušního líce (sklon terénu pod 12 %). Přírodní terén pod hrází se
-  neprohlubuje.
+  neprohlubuje. V ose údolí je pata známá, takže řez dojde až k ní i přes lavičku na líci.
+- Buňky na ose průlomu se od dna nádrže až k patě sníží na dno všechny. Voda teče jen přes hrany
+  buněk a úzký průlom šikmo k síti by se jinak dotýkal jen rohy.
 - Původní údolí pod hrází neznáme: dno průlomu stoupá od paty lineárně ke koruně na koncích osy.
-- `wetShoreFringe` hned na začátku zaplaví buňky břehu, které jsou na hrubé síti pod hladinou.
-  Jinak do nich voda natekla v první minutě a výtok z nádrže ukázal falešnou kulminaci.
+- `settleShore` srovná na hrubé síti okraj nádrže. Buňky břehu, které jsou na ní pod hladinou,
+  mají vodu od začátku. Jinak do nich natekla v první minutě a výtok z nádrže ukázal falešnou
+  kulminaci.
+- Souš, kterou chrání hráz užší než buňka (boční hráz, hráze kolem rybníka), naopak zůstane
+  suchá: `settleShore` zvedne buňku hned u vody na kótu, při které by ji voda na jemné síti
+  zaplavila. Jinak voda z nádrže odtékala i bez průlomu, za 2 minuty 122 tis. m³ u Josefova Dolu
+  i Bezdrevu a asi 100 tis. m³ u dolní nádrže Nové Mlýny. Kontrola všech 141 nádrží s průlomem,
+  který se neotevírá: nejvýš 3 tis. m³ (0,02 % objemu).
 
 Srovnání při hladině zásobního prostoru (`Qp` = kulminace, hladina na začátku → na konci):
 
-| nádrž | síť, doba | průlom jen v ose | průlom celým tělesem | vzorce `Qp` |
+| nádrž | síť, doba | původně: průlom jen v ose | nyní | vzorce `Qp` |
 |---|---|---|---|---|
-| Hostivař (zemní, 13 m) | 20 m, 4 h | 914 m³/s v 1. min (falešná, pak do 11 m³/s); 248,60 → 248,44 | 920 m³/s ve 39. min; → 238,86 | 997–2 023 |
-| Žlutice (zemní, 27 m) | 20 m, 4 h | 1 556 m³/s ve 28. min; 507,10 → 502,11 | 3 834 m³/s ve 43. min; → 493,07 | 3 440–6 598 |
-| Klíčava (betonová, 37 m) | 20 m, 4 h | 4 703 m³/s ve 2. min; 293,70 → 276,07 | 14 125 m³/s ve 2. min; → 270,83 | 3 489–12 788 |
-| Orlík (betonová, 81,5 m) | 40 m, 2 h | 63 618 m³/s v 1. min; 351,20 → 341,94 | 93 572 m³/s ve 2. min; → 337,40 | 29 563–103 732 |
+| Hostivař (zemní, 13 m) | 20 m, 4 h | 914 m³/s v 1. min (falešná, pak do 11 m³/s); 248,60 → 248,44 | 938 m³/s ve 34. min; → 238,54 | 997–2 023 |
+| Žlutice (zemní, 27 m) | 20 m, 4 h | 1 556 m³/s ve 28. min; 507,10 → 502,11 | 4 045 m³/s ve 41. min; → 492,56 | 3 440–6 598 |
+| Klíčava (betonová, 37 m) | 20 m, 4 h | 4 703 m³/s ve 2. min; 293,70 → 276,07 | 14 294 m³/s ve 2. min; → 270,75 | 3 489–12 788 |
+| Orlík (betonová, 81,5 m) | 40 m, 2 h | 63 618 m³/s v 1. min; 351,20 → 341,94 | 87 990 m³/s ve 2. min; → 337,32 | 29 563–103 732 |
 
 Vzorce: Froehlich 1995, MacDonald & L.-M. 1984, USBR 1988, Webby 1996. Klíčava je nad jejich
-rozsahem, protože betonová hráz mizí okamžitě v celé šířce; takový průlom má asi třikrát vyšší
-kulminaci i v úplných rovnicích mělké vody (docs/05, kap. 1). Hodnoty v docs/05 vycházejí ze
-staršího tvaru dna, proto se u Žlutic a Klíčavy mírně liší.
+rozsahem, protože betonová hráz mizí okamžitě v celé šířce; při takovém průlomu dávají i úplné
+rovnice mělké vody 2,4–2,8násobek Froehlichova vztahu (docs/05, kap. 1).
+
+Samotný řez tělesem nestačil tam, kde dno nádrže k hrázi stoupalo nebo kde průlom nevyšel do
+údolí: 30 nádrží si po otevření průlomu nechalo přes polovinu vody. Kulminace při hladině, se
+kterou aplikace nádrž otevře (síť 20 m):
+
+| nádrž | jen řez tělesem | i dno a místo průlomu podle údolí | vzorce `Qp` |
+|---|---|---|---|
+| Kružberk (betonová, 34,5 m) | 52 m³/s | 15 009 m³/s | 5 507–10 125 |
+| Brno (betonová, 23,5 m) | 681 m³/s | 8 642 m³/s | 3 904–5 827 |
+| Horusický (zemní, 11 m) | 21 m³/s | 868 m³/s | 692–1 435 |
+| Rožmberk (zemní, 11 m) | 3 m³/s | 825 m³/s | 1 053–2 032 |
+| Svět (zemní, 8 m) | 66 m³/s | 433 m³/s | 260–1 020 |
+| Vlkovický (zemní, 6 m) | 1 m³/s | 275 m³/s | 178–647 |
+| Žehuňský (zemní, 7 m) | 0 m³/s | 274 m³/s | 176–921 |
+
+Průlom u všech 141 nádrží (síť 20 m, výchozí typ porušení):
+- 111 hrází s postupným průlomem: u 90 je kulminace v rozpětí vzorců (jen s řezem tělesem u 38).
+  Medián je 1,12násobek Froehlichova vztahu, 80 % hrází leží mezi 0,74 a 1,44. Pod rozpětím jsou
+  hlavně nádrže v plochém údolí (Nové Mlýny, Pohořelice, Chmelař) nebo s hrdlem uvnitř (Skalka).
+- 30 betonových a zděných hrází s okamžitým průlomem: medián je 2,5násobek Froehlichova vztahu
+  a 16 jich leží nad rozpětím vzorců.
+
+Kolik vody po otevření průlomu zůstane, kontroluje `tools/verify-level.mjs` (docs/06, kap. 7).
 
 ### 4.4 Okraj zátopy: vrstevnice vs. DMR
 
@@ -287,15 +319,16 @@ a dno chybí. Bez dna by 2D model pracoval jen s vodou nad touto hladinou.
 3. zátopa nad DMR do `zs + 2 m` → maska vodní plochy (jen souvislá část s hrází, bez
    ponechaného obnaženého dna – to je změřený terén a nevyhlubuje se);
 4. hloubka `d = Dd·(1 − ℓ/ℓmax)^a·min(1, δ/W(ℓ))^b`, kde ℓ je geodetická vzdálenost od hráze
-   uvnitř vodní plochy, δ vzdálenost od břehu, W(ℓ) polovina šířky v daném příčném pásu,
-   `Dd = zs − (koruna − výška hráze)`, `a = 1` (dno údolí klesá k hrázi lineárně);
+   uvnitř vodní plochy, δ vzdálenost od břehu (líc hráze břehem není), W(ℓ) polovina šířky
+   v daném příčném pásu, `Dd = zs − (koruna − výška hráze)`, `a = 1` (dno údolí klesá k hrázi
+   lineárně); nejhlubší místo vede údolnicí až tam, kde hráz přetíná údolí (`valleyShape`);
 5. exponent tvaru příčného řezu `b` se dopočte bisekcí tak, aby objem při kótě zásobního
    prostoru odpovídal A05 (stálé nadržení + zásobní prostor); když to nejde, upraví se `Dd`;
 6. dno se do DMR vloží jako „záplata“ (`DemProvider.patches`) – použije ji zátopa i 2D model;
    hladinu omezuje přeliv zjištěný v DMR (bezpečnostní přeliv); pod tělesem hráze se pro
    průlom předpokládá údolí ve tvaru V od dna u paty ke koruně v místech zavázání;
 7. objem nad vyhloubeným terénem se přepočte zátopou a nejvýš třemi kroky dorovná na údaj A05
-   (odchylka je u 140 ze 141 nádrží do 1 %, u prázdného Janova 1,7 %).
+   (odchylka je u 140 ze 141 nádrží do 1 %, u prázdného Janova 1,8 %).
 
 Podobné principy (hloubka z tvaru plochy a vzdálenosti od břehu) používají Hollister et al.
 (2011) a GLOBathy; novinkou je kalibrace na oficiální objem a podélný sklon k hrázi.
@@ -310,7 +343,7 @@ prostoru (celkový objem A05) jsou nezávislé kontroly.
 | Pastviny | zděná tížná | 72,5 / 72 ha (+0,7 %) | 8,73 / 8,77 (−0,5 %) |
 | Les Království | zděná tížná | 39,4 / 41,6 ha (−5,4 %) | 7,79 / 7,98 (−2,4 %) |
 | Hamry | zemní | 40,3 / 42,3 ha (−4,8 %) | 2,49 / 2,50 (−0,4 %) |
-| Seč | zděná tížná | 161,9 / 166,8 ha (−3,0 %) | 18,99 / 19,00 (−0,1 %) |
+| Seč | zděná tížná | 161,8 / 166,8 ha (−3,0 %) | 18,99 / 19,00 (−0,1 %) |
 | Tatrovice | zemní | 22,7 / 22,8 ha (−0,4 %) | 1,56 / 1,56 (−0,3 %) |
 | Husinec | zděná tížná | 37,0 / 38,6 ha (−4,1 %) | 5,58 / 5,64 (−1,1 %) |
 | Morávka | zemní | 51,6 / 54,1 ha (−4,7 %) | 10,70 / 10,65 (+0,5 %) |
@@ -395,6 +428,8 @@ Oprava (`src/core/waterLevel.js`):
 - **Souvislost** (priority-flood po polygonu). Zarovná se voda, kterou s hlavní vodou spojuje
   obnažený práh nejvýš 1 m nad hladinou (Skalka: dvě části vody za prahem 0,34 m).
   Ostatní buňky polygonu jsou obnažené dno, které se nezarovná ani nevyhlubuje.
+- **Rampa u hráze** obnažené dno není: DMR přes vodu spojí hladinu s korunou mírným svahem
+  (Kružberk: 7 m na 170 m). Svah do 12 %, který od vody souvisle stoupá až k hrázi, se vrátí vodě.
 - **Syntetické dno** se u snížené nádrže dotváří jen pod vodou při skenování a nejvýš
   k základu hráze (výška hráze v A05 se měří od základové spáry), nebo k úrovni údolí pod
   hrází, když výška z A05 nesahá ani tam (Hracholusky o 5 m). Nevejde-li se objem, plní se

@@ -78,7 +78,7 @@ node tools/analyze.mjs --obec "Nové Heřminovy" --tok Opava --vyska 25 --pulka 
 npm run validate   # srovnání s oficiálními parametry existujících nádrží
 node tools/existing-dams.mjs Pastviny Seč   # syntetické dno existujících nádrží vs. DIBAVOD
 node tools/batch-reservoirs.mjs             # dávkové zpracování všech nádrží → public/data/nadrze-tvar.json
-node tools/verify-level.mjs                 # nezávislé ověření hladiny a objemu všech nádrží
+node tools/verify-level.mjs                 # nezávislé ověření hladiny, objemu a odtoku průlomem u všech nádrží
 ```
 
 ## Upozornění

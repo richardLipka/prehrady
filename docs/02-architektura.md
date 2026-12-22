@@ -52,7 +52,7 @@ prehrady/
 │  │  ├─ grid.js              rastrová mřížka EPSG:5514
 │  │  ├─ crs.js               proj4: WGS84 ↔ S-JTSK
 │  │  ├─ heap.js              min-halda nad typovanými poli
-│  │  ├─ rasterize.js         supercover rasterizace osy hráze, scanline vyplnění polygonů
+│  │  ├─ rasterize.js         supercover rasterizace osy hráze, scanline vyplnění polygonů, staničení osy
 │  │  ├─ reservoir.js         ★ zátopa (minimax priority-flood), čára H–A–V, přeliv, geometrie hráze
 │  │  ├─ autoReservoir.js     adaptivní zvětšování oblasti a volba rozlišení
 │  │  ├─ impacts.js           zasažené budovy, obyvatelé, plocha v obcích
@@ -62,6 +62,7 @@ prehrady/
 │  │  ├─ hazard.js            třídy ohrožení AIDR 7-3, intenzita IP, průběh v bodě
 │  │  ├─ lineTracker.js       přerušení silnic a železnic (> 0,3 m)
 │  │  ├─ damBreak.js          sestavení 2D úlohy: nádrž + hráz + průlom (u existující celým tělesem)
+│  │  ├─ valley.js            kde hráz přetíná údolí (střed průlomu, nejhlubší místo dna), odvodnění terénu
 │  │  ├─ damProfile.js        profil terénu pod osou hráze, kontrola tvaru (lomy, zavázání)
 │  │  ├─ riverNet.js          říční síť: úsek pod hrází, povodí proti proudu, strom přítoků
 │  │  ├─ shoreline.js         zpřesnění okraje zátopy na DMR 5G 2 m, břehová čára (marching squares),
@@ -100,7 +101,7 @@ prehrady/
 │  ├─ prepare_data.py         raw → public/data (nádrže, stanice, povodí, denní průtoky)
 │  ├─ analyze.mjs             analýza lokality z příkazové řádky (stejné jádro)
 │  ├─ validate-reservoirs.mjs validace zátopy na existujících nádržích (DIBAVOD A05)
-│  ├─ verify-level.mjs      nezávislé ověření hladiny a objemu modelu (docs/06, kap. 7)
+│  ├─ verify-level.mjs      nezávislé ověření hladiny, objemu a odtoku průlomem (docs/06, kap. 7)
 │  ├─ existing-dams.mjs     validace syntetického dna existujících nádrží
 │  ├─ batch-reservoirs.mjs  dávkové zpracování všech nádrží → public/data/nadrze-tvar.json
 │  ├─ prepare-nadrze.mjs    vektory ZABAGED k nádržím → public/data/nadrze/<id>.json

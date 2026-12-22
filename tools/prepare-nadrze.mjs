@@ -8,24 +8,31 @@
 // Když aplikace potřebuje obálku, kterou soubor nepokrývá, dotáže se živě (staticVector.js).
 // Geometrie se zjednoduší (Douglas–Peucker 1 m) a zaokrouhlí na 0,1 m.
 //
-// Použití: node tools/prepare-nadrze.mjs [--force | --bez-hraze] [název …]
+// S --doplnit se obálky existujících souborů rozšíří podle dotazů, které aplikace při výpočtu
+// opravdu pokládá (vzdutí v přítoku, sousední plocha téže nádrže, hráz odvozená jinde), a u nádrží
+// se dnem podle osy toku přibude vrstva vodniTok. Počítá zátopu, potřebuje tedy DMR; pouštět
+// po --force a po dávce (batch-reservoirs.mjs), která tvar dna mění. S --doplnit --znovu se soubor
+// sestaví od začátku jen z těchto dotazů (nejmenší data; když byla původní obálka zbytečně velká).
+//
+// Použití: node tools/prepare-nadrze.mjs [--force | --bez-hraze | --doplnit [--znovu]] [název nebo id …]
 
 import { readFile, writeFile, mkdir, access } from 'node:fs/promises';
 import { queryLayer } from '../src/data/cuzkVector.js';
-import { pickDamLine, pickNamedDam, NAMED_DAM_RADIUS } from '../src/core/existingDam.js';
+import { pickDamLine, pickNamedDam, prepareExistingDam, NAMED_DAM_RADIUS } from '../src/core/existingDam.js';
 import { pickWaterBody } from '../src/core/damFromWater.js';
-import { bboxOfCoords } from '../src/data/staticVector.js';
+import { bboxOfCoords, vectorProvider } from '../src/data/staticVector.js';
 import { samplePolyline } from '../src/core/rasterize.js';
 
 const args = process.argv.slice(2);
 const force = args.includes('--force');
 const onlyNoDam = args.includes('--bez-hraze'); // přegenerovat jen nádrže bez linie hráze v ZABAGED
+const fill = args.includes('--doplnit'), anew = args.includes('--znovu'); // pokrytí podle dotazů aplikace
 const names = args.filter((a) => !a.startsWith('--'));
 const root = new URL('../public/data/', import.meta.url);
 const outDir = new URL('nadrze/', root);
 await mkdir(outDir, { recursive: true });
 const nadrze = JSON.parse(await readFile(new URL('nadrze.json', root), 'utf-8'));
-const list = names.length ? nadrze.filter((n) => names.some((q) => n.nazev.includes(q))) : nadrze;
+const list = names.length ? nadrze.filter((n) => names.some((q) => String(n.id) === q || n.nazev.includes(q))) : nadrze;
 
 function dp(pts, tol) {
   if (pts.length < 3) return pts;
@@ -59,10 +66,42 @@ function slim(f) {
   return { type: 'Feature', properties: f.properties, bbox: bboxOfCoords(coordinates).map(r1), geometry: { type: g.type, coordinates } };
 }
 
+/** Doplní do dat nádrže obálky a vrstvy, na které se aplikace musela ptát živě. */
+async function fillCoverage(n, out, tvar) {
+  const { DemProvider } = await import('../src/data/demProvider.js');
+  const { cachedFetchBytes } = await import('./nodeFetch.mjs');
+  const data = anew ? { id: n.id, nazev: n.nazev } : JSON.parse(await readFile(out, 'utf-8')), added = [];
+  for (let k = 0; k < 4; k++) {
+    const miss = new Map();
+    const vector = vectorProvider(data, (layer, b, o) => {
+      const m = miss.get(layer) ?? data[layer]?.bbox ?? b;
+      miss.set(layer, [Math.min(m[0], b[0] - 200), Math.min(m[1], b[1] - 200), Math.max(m[2], b[2] + 200), Math.max(m[3], b[3] + 200)]);
+      return queryLayer(layer, b, o);
+    });
+    await prepareExistingDam(new DemProvider({ fetchBytes: cachedFetchBytes, maxTilesInMemory: 96 }), { ...n, bathy: tvar[n.id] }, { vector });
+    if (!miss.size) break;
+    for (const [layer, b] of miss) {
+      const fc = await queryLayer(layer, b, { maxFeatures: 100000 });
+      data[layer] = { bbox: [Math.floor(b[0]), Math.floor(b[1]), Math.ceil(b[2]), Math.ceil(b[3])], features: fc.features.map(slim).filter(Boolean) };
+      added.push(`${layer} ${((b[2] - b[0]) / 1000).toFixed(1)} × ${((b[3] - b[1]) / 1000).toFixed(1)} km`);
+    }
+  }
+  if (!added.length) return 0;
+  const txt = JSON.stringify(data);
+  await writeFile(out, txt);
+  console.log(`${n.nazev}: doplněno ${added.join(', ')}, ${(txt.length / 1e3).toFixed(0)} kB`);
+  return txt.length;
+}
+
 let done = 0, bytes = 0;
 const failed = [];
+const tvar = fill ? JSON.parse(await readFile(new URL('nadrze-tvar.json', root), 'utf-8')) : null;
 for (const n of list) {
   const out = new URL(`${n.id}.json`, outDir);
+  if (fill) {
+    try { bytes += await fillCoverage(n, out, tvar); done++; } catch (e) { failed.push(n.nazev); console.log(`${n.nazev}: chyba – ${e.message}`); }
+    continue;
+  }
   if (onlyNoDam) {
     try {
       const old = JSON.parse(await readFile(out, 'utf-8'));

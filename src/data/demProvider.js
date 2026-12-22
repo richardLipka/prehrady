@@ -7,7 +7,7 @@
 // a do paměti se načítá jen okolí řešené nádrže, nikdy celá ČR.
 
 import { Grid } from '../core/grid.js';
-import { cachedTile, tileCacheAvailable } from './tileCache.js';
+import { cachedTile, tileCacheAvailable, roundHeight } from './tileCache.js';
 
 export const TILE = 1000; // px na hranu dlaždice
 
@@ -35,7 +35,11 @@ export function tileUrl(service, res, tx, ty) {
   return `${SERVICES[service]}?${p}`;
 }
 
-/** Dekóduje odpověď bsq: TILE² × float32 (little-endian) + bitová maska platnosti (MSB first). */
+/**
+ * Dekóduje odpověď bsq: TILE² × float32 (little-endian) + bitová maska platnosti (MSB first).
+ * Výšky se zaokrouhlí stejně jako v mezipaměti dlaždic, aby tatáž nádrž vyšla při prvním
+ * stažení, při dalších načteních i v nástrojích pro Node do posledního bitu stejně.
+ */
 export function decodeBsq(buf, n = TILE * TILE) {
   const dv = new DataView(buf);
   const out = new Float32Array(n);
@@ -47,7 +51,7 @@ export function decodeBsq(buf, n = TILE * TILE) {
       if (!bit) v = NaN;
     }
     if (v <= -9998) v = NaN;
-    out[i] = v;
+    out[i] = roundHeight(v);
   }
   return out;
 }

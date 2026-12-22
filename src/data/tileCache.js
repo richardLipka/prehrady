@@ -3,20 +3,27 @@
 // Dřív se ukládala surová odpověď ImageServeru (Float32 + maska, 4,1 MB na dlaždici)
 // bez mazání – úložiště rostlo bez omezení (1 GB po pár hodinách práce).
 //
-// Teď: výšky se zaokrouhlí na cm (přesnost DMR je ~0,2 m), zakódují jako rozdíly sousedů
-// (gradientová predikce + zigzag varint, terén je hladký → většinou 1–2 bajty) a zkomprimují deflate
-// (CompressionStream). Dlaždice pak má typicky ~0,75 MB místo 4,1 MB (měřeno na 12 dlaždicích DMR 5G/4G). Každý záznam nese v hlavičkách
+// Teď: výšky se zaokrouhlí na mm, zakódují jako rozdíly sousedů (gradientová predikce +
+// zigzag varint, terén je hladký → většinou 1–2 bajty) a zkomprimují deflate
+// (CompressionStream). Dlaždice pak má typicky ~1,3 MB místo 4,1 MB (s přesností na cm to bylo ~0,8 MB). Přesnost DMR je sice
+// ~0,2 m a dřív se ukládaly cm, ale voda při snímkování se v DMR pozná podle rovinnosti na
+// 1 cm (waterLevel.js) a zaokrouhlení na cm ji rozbilo: Rozkoš vyšla z mezipaměti s hladinou
+// o 1,9 m výš než ze surových dat. Každý záznam nese v hlavičkách
 // čas posledního použití a velikost; po zápisu se nejdéle nepoužité záznamy mažou,
 // dokud součet nepřekročí strop. Hlavní vlákno i worker sdílejí jednu cache – mazání
 // se serializuje přes Web Locks.
 
-const CACHE = 'dem-v2';
-const OLD_CACHES = ['dem-tiles-v1'];
+const CACHE = 'dem-v3';
+const OLD_CACHES = ['dem-tiles-v1', 'dem-v2'];
 export const CACHE_LIMIT = 300e6; // bajtů na disku
 const TOUCH_AFTER = 864e5; // čas použití se přepisuje nejvýš jednou denně
-const MAGIC = 0x444d5232; // 'DMR2'
+const MAGIC = 0x444d5233; // 'DMR3'
+const STEPS = 1000; // dílků na metr
 
 // ---------------------------------------------------------------- kódování (čisté, testovatelné v Node)
+
+/** Výška zaokrouhlená na přesnost mezipaměti (mm). */
+export const roundHeight = (v) => Math.round(v * STEPS) / STEPS;
 
 /** Predikce výšky z už známých sousedů (gradient: levý + horní − levý horní). */
 function predict(q, i, w) {
@@ -29,7 +36,7 @@ const NODATA_Z = 0xffffffff; // rezervovaný kód „bez dat“ (tak velký rozd
 
 /**
  * Float32 výšky (NaN = bez dat) → bajty: hlavička [MAGIC, n, w] + varinty zigzag rozdílů
- * výšky v cm od gradientové predikce. Buňka bez dat dostane hodnotu predikce, aby
+ * výšky v mm od gradientové predikce. Buňka bez dat dostane hodnotu predikce, aby
  * sousedé předpovídali hladce; kodér i dekodér to dělají shodně.
  */
 export function encodeHeights(data, w) {
@@ -43,7 +50,7 @@ export function encodeHeights(data, w) {
     const pr = predict(q, i, w), v = data[i];
     let z;
     if (Number.isNaN(v)) { q[i] = pr; z = NODATA_Z; }
-    else { q[i] = Math.round(v * 100); const d = q[i] - pr; z = ((d << 1) ^ (d >> 31)) >>> 0; }
+    else { q[i] = Math.round(v * STEPS); const d = q[i] - pr; z = ((d << 1) ^ (d >> 31)) >>> 0; }
     while (z >= 0x80) { out[p++] = (z & 0x7f) | 0x80; z = Math.floor(z / 128); }
     out[p++] = z;
   }
@@ -63,7 +70,7 @@ export function decodeHeights(bytes) {
     const pr = predict(q, i, w);
     if (z === NODATA_Z) { q[i] = pr; out[i] = NaN; continue; }
     q[i] = pr + (z % 2 ? -(z + 1) / 2 : z / 2);
-    out[i] = q[i] / 100;
+    out[i] = q[i] / STEPS;
   }
   return out;
 }

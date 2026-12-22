@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Grid } from '../src/core/grid.js';
-import { damFromWaterBody, pickWaterBody } from '../src/core/damFromWater.js';
+import { damFromWaterBody, pickWaterBody, touchingBodies, MIN_DAM_DROP } from '../src/core/damFromWater.js';
 
 // Údolí klesající k jihu (y), rybník 400 × 300 m s hladinou 100 m; jižní břeh drží hráz,
 // pod ní terén spadne o 6 m. Ostatní břehy jsou přirozené svahy.
@@ -31,6 +31,20 @@ test('hráz rybníka z vodní plochy: jižní břeh, hladina, pokles za hrází'
   // opačná orientace prstence dá stejný výsledek
   const r2 = damFromWaterBody(pond(), [[...ring].reverse()]);
   assert.ok(Math.abs(r2.length - r.length) <= 10);
+});
+
+test('nádrž rozdělená na dva polygony: hráz drží sousední (Žinkovský rybník – Labuť)', () => {
+  // horní polygon hráz na břehu nemá, dolní ano; hladina je společná
+  const upper = [[[300, 550], [700, 550], [700, 700], [300, 700], [300, 550]]], lower = [[[300, 400], [700, 400], [700, 548], [300, 548], [300, 400]]];
+  const far = [[[300, 800], [700, 800], [700, 900], [300, 900], [300, 800]]];
+  const fc = { features: [upper, lower, far].map((coordinates) => ({ properties: {}, geometry: { type: 'Polygon', coordinates } })) };
+  const g = pond(), own = damFromWaterBody(g, upper);
+  assert.ok(!(own?.drop >= MIN_DAM_DROP), 'horní plocha sama hráz nemá');
+  const near = touchingBodies(fc, upper);
+  assert.equal(near.length, 1);
+  assert.equal(near[0], lower);
+  const r = damFromWaterBody(g, near[0]);
+  assert.ok(r.drop > 5 && r.line.every(([, y]) => y < 400));
 });
 
 test('výběr vodní plochy: shoda jména má přednost před velikostí', () => {

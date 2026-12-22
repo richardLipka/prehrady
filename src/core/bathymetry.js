@@ -180,10 +180,25 @@ export function drainShape(f, W, H) {
   return { ...f, s: s2 };
 }
 
-/** Hloubky d = Dd · t^a · s^b (jen v masce). */
-export function depthField(f, Dd, a, b, out) {
+/**
+ * Vyhlubované buňky (t > 0, s > 0) a logaritmy obou veličin. Kalibrace počítá pole hloubek
+ * tisíckrát a voda bývá jen zlomek obálky nádrže; pole se uloží k `f`.
+ */
+export function wetCells(f) {
+  if (f.wet?.t === f.t && f.wet?.s === f.s) return f.wet;
   const { t, s } = f;
-  for (let i = 0; i < t.length; i++) out[i] = t[i] > 0 && s[i] > 0 ? Dd * t[i] ** a * s[i] ** b : 0;
+  let n = 0;
+  for (let i = 0; i < t.length; i++) if (t[i] > 0 && s[i] > 0) n++;
+  const idx = new Int32Array(n), lt = new Float64Array(n), ls = new Float64Array(n);
+  for (let i = 0, k = 0; i < t.length; i++) if (t[i] > 0 && s[i] > 0) { idx[k] = i; lt[k] = Math.log(t[i]); ls[k++] = Math.log(s[i]); }
+  f.wet = { t, s, idx, lt, ls };
+  return f.wet;
+}
+
+/** Hloubky d = Dd · t^a · s^b (jen ve vyhlubovaných buňkách, jinde zůstává `out` beze změny). */
+export function depthField(f, Dd, a, b, out) {
+  const { idx, lt, ls } = wetCells(f);
+  for (let k = 0; k < idx.length; k++) out[idx[k]] = Dd * Math.exp(a * lt[k] + b * ls[k]);
   return out;
 }
 
@@ -191,24 +206,42 @@ export function depthField(f, Dd, a, b, out) {
  * Kalibrace tvaru na objem.
  * @param {object} f shapeFields
  * @param {object} o
- * @param {(depth:Float32Array)=>number} o.volume objem při referenční hladině pro dané hloubky [m³]
+ * @param {(depth:Float32Array, idx:Int32Array)=>number} o.volume objem při referenční hladině
+ *   pro dané hloubky [m³]; idx = vyhlubované buňky (jinde je hloubka 0)
  * @param {number} o.target cílový objem [m³]
  * @param {number} [o.Dd] hloubka u hráze, je-li známá
  * @param {number} [o.a=1]
+ * @param {number} [o.DdMax] největší hloubka u hráze (jinak až 4 × Dd): dno nemůže být pod
+ *   základem hráze. Když objem nestačí ani s plným příčným řezem, plní se podélný tvar
+ *   (a až 0,3); co nedosáhne ani ten, zůstane schodkem objemu s poznámkou.
  */
 export function fitBathymetry(f, o) {
-  const a = o.a ?? 1;
-  const N = f.t.length, d = new Float32Array(N);
-  const V = (Dd, b) => o.volume(depthField(f, Dd, a, b, d));
+  let a = o.a ?? 1;
+  const N = f.t.length, d = new Float32Array(N), { idx } = wetCells(f);
+  const V = (Dd, b, aa = a) => o.volume(depthField(f, Dd, aa, b, d), idx);
   const B0 = 0.15, B1 = 4;
-  let Dd = o.Dd, b, note = '';
+  let Dd = o.DdMax > 0 && o.Dd > o.DdMax ? o.DdMax : o.Dd, b, note = '';
   const bisect = (lo, hi, fn, inc) => { // najde x s fn(x) = target; inc = fn roste s x
     for (let k = 0; k < (o.iters ?? 40); k++) { const m = (lo + hi) / 2; ((fn(m) < o.target) === inc ? (lo = m) : (hi = m)); }
     return (lo + hi) / 2;
   };
   if (Dd > 0) {
     const vLo = V(Dd, B1), vHi = V(Dd, B0);
-    if (o.target > vHi) { b = B0; Dd = bisect(Dd, Dd * 4, (x) => V(x, b), true); note = tr('objem větší, než dovoluje výška hráze – zvětšena hloubka', 'volume larger than the dam height allows – depth increased'); }
+    const top = Math.max(Dd, Math.min(Dd * 4, o.DdMax ?? Infinity));
+    if (o.target > vHi && top > Dd * 1.001 && V(top, B0) >= o.target) { b = B0; Dd = bisect(Dd, top, (x) => V(x, b), true); note = tr('objem větší, než dovoluje výška hráze – zvětšena hloubka', 'volume larger than the dam height allows – depth increased'); }
+    else if (o.target > vHi && o.DdMax == null) { b = B0; Dd = top; note = tr('objem větší, než dovoluje výška hráze – zvětšena hloubka', 'volume larger than the dam height allows – depth increased'); }
+    else if (o.target > vHi) {
+      // dno nejvýš u základu hráze: místo hlubší jámy plnější podélný tvar (a < 1)
+      b = B0; Dd = top;
+      const A0 = 0.3, a1 = a;
+      if (a > A0) a = V(Dd, B0, A0) >= o.target ? bisect(A0, a, (x) => V(Dd, B0, x), false) : A0;
+      const short = 1 - V(Dd, B0) / o.target;
+      const n2 = (x) => x.toLocaleString(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      note = short > 0.005
+        ? tr(`objem se nad základ hráze nevejde ani s nejplnějším tvarem dna – model má o ${(short * 100).toFixed(0)} % menší objem`, `the volume does not fit above the dam foundation even with the fullest bed shape – the model holds ${(short * 100).toFixed(0)} % less`)
+        : a < a1 - 1e-3 ? tr(`objem větší, než se při výšce hráze vejde – plnější podélný tvar dna (a = ${n2(a)})`, `volume larger than fits at the dam height – fuller longitudinal bed profile (a = ${n2(a)})`)
+          : tr('objem větší, než dovoluje výška hráze – zvětšena hloubka', 'volume larger than the dam height allows – depth increased');
+    }
     else if (o.target < vLo) { b = B1; Dd = bisect(0.5, Dd, (x) => V(x, b), true); note = tr('objem menší, než odpovídá výšce hráze – zmenšena hloubka', 'volume smaller than the dam height implies – depth reduced'); }
     else b = bisect(B0, B1, (x) => V(Dd, x), false);
   } else {
@@ -217,7 +250,7 @@ export function fitBathymetry(f, o) {
     note = tr('výška hráze neznámá – hloubka u hráze dopočtena z objemu', 'dam height unknown – depth at the dam derived from the volume');
   }
   depthField(f, Dd, a, b, d);
-  return { depth: d, Dd, a, b, volume: o.volume(d), note };
+  return { depth: d, Dd, a, b, volume: o.volume(d, idx), note };
 }
 
 /**
@@ -235,7 +268,7 @@ export function fitBathymetry2(f, o) {
   const [lo0, hi0] = free === 'a' ? [0.3, 4] : [o.DdMin ?? 0.55, 1];
   const err = (x) => {
     const r = fitBathymetry(f, make(x));
-    const v2 = o.volume2(r.depth);
+    const v2 = o.volume2(r.depth, wetCells(f).idx);
     return { r, v2, e: v2 / o.target2 - 1, x };
   };
   // hrubé vzorkování na log ose, pak zlatý řez kolem nejlepšího
@@ -265,7 +298,7 @@ export function fitBathymetry3(f, o) {
   if (!o.area3 || !(o.target3 > 0) || !(o.Dd > 0)) return fitBathymetry2(f, o);
   const run = (k) => {
     const r = fitBathymetry2(f, { iters: 26, coarse: 7, golden: 6, ...o, Dd: o.Dd * k, free: o.volume2 ? 'a' : null });
-    return { r, e: o.area3(r.depth) / o.target3 - 1, k };
+    return { r, e: o.area3(r.depth, wetCells(f).idx) / o.target3 - 1, k };
   };
   let best = null;
   const K = [0.35, 0.55, 0.75, 1].filter((k) => k >= (o.DdMin ?? 0.3));

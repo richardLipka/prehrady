@@ -71,20 +71,23 @@ export function samplePolyline(pts, step) {
  * @param {number[][][]} rings prstence [[x,y],...] v souřadnicích mřížky (EPSG:5514)
  */
 export function fillPolygon(grid, rings, visit) {
-  let ymin = Infinity, ymax = -Infinity;
-  for (const ring of rings) for (const p of ring) { if (p[1] < ymin) ymin = p[1]; if (p[1] > ymax) ymax = p[1]; }
-  const r0 = Math.max(0, Math.floor((grid.ymax - ymax) / grid.res));
-  const r1 = Math.min(grid.height - 1, Math.floor((grid.ymax - ymin) / grid.res));
-  const xs = [];
-  for (let r = r0; r <= r1; r++) {
-    const y = grid.ymax - (r + 0.5) * grid.res;
-    xs.length = 0;
-    for (const ring of rings) {
-      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-        const [xi, yi] = ring[i], [xj, yj] = ring[j];
-        if ((yi > y) !== (yj > y)) xs.push(xi + (y - yi) / (yj - yi) * (xj - xi));
+  // průsečíky hran se středy řádků; hrana se dotkne jen řádků, které protíná (velké nádrže
+  // mají přes 20 tisíc vrcholů, procházet je pro každý řádek trvalo sekundy)
+  const rows = [];
+  for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+      const ra = Math.max(0, Math.floor((grid.ymax - Math.max(yi, yj)) / grid.res - 0.5));
+      const rb = Math.min(grid.height - 1, Math.ceil((grid.ymax - Math.min(yi, yj)) / grid.res - 0.5));
+      for (let r = ra; r <= rb; r++) {
+        const y = grid.ymax - (r + 0.5) * grid.res;
+        if ((yi > y) !== (yj > y)) (rows[r] ??= []).push(xi + (y - yi) / (yj - yi) * (xj - xi));
       }
     }
+  }
+  for (let r = 0; r < rows.length; r++) {
+    const xs = rows[r];
+    if (!xs) continue;
     xs.sort((a, b) => a - b);
     for (let k = 0; k + 1 < xs.length; k += 2) {
       const c0 = Math.max(0, Math.ceil((xs[k] - grid.xmin) / grid.res - 0.5));

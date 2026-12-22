@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickDamLine, pickNamedDam, referenceVolume } from '../src/core/existingDam.js';
+import { pickDamLine, pickNamedDam, referenceVolume, damTouchesWater, valleyFloor, DAM_WATER_GAP } from '../src/core/existingDam.js';
 import { pickWaterBody } from '../src/core/damFromWater.js';
 import { applyPatch } from '../src/data/demProvider.js';
 import { Grid } from '../src/core/grid.js';
@@ -18,6 +18,30 @@ test('hráz se jménem nádrže má přednost před bližším jezem', () => {
   assert.equal(d.line[0][1], 2700);
   assert.ok(d.named);
   assert.equal(pickNamedDam({ features: [fc.features[0]] }, 0, 0, 'Nýrsko'), null);
+});
+
+test('hráz beze jména musí přiléhat k vodní ploše nádrže (Rožmberk: jez na jiném toku)', () => {
+  const rings = square({}, 0, 0, 1000).geometry.coordinates;
+  assert.equal(damTouchesWater([[-20, 400], [-20, 600]], rings), true, 'hráz u břehu');
+  assert.equal(damTouchesWater([[500, -300], [500, 300]], rings), true, 'osa protíná břeh');
+  assert.equal(damTouchesWater([[-DAM_WATER_GAP - 40, 400], [-DAM_WATER_GAP - 40, 600]], rings), false, 'jez opodál');
+});
+
+test('údolí pod hrází: nejnižší terén 40–120 m od osy, bez jednotlivých chybných buněk', () => {
+  // údolí spádu 1 % podél y, hráz v y = 500; nad hrází voda na kótě 320, pod ní terén 300 m a níž
+  const W = 60, H = 200, res = 5, data = new Float32Array(W * H);
+  const g = new Grid({ width: W, height: H, xmin: 0, ymax: H * res, res, data });
+  for (let i = 0; i < data.length; i++) {
+    const [x, y] = g.center(i);
+    data[i] = Math.abs(y - 500) < 15 ? 325 : y > 500 ? 320 : 300 - (500 - y) * 0.01 + Math.abs(x - 150) * 0.2;
+  }
+  const line = [[0, 500], [300, 500]];
+  const z = valleyFloor(g, line);
+  // osa údolí 120 m pod hrází je na 298,8 m; deset nejnižších buněk (5 řad po dvou) ještě na svahu dna
+  assert.ok(z > 298.8 && z < 299.8, `dno údolí ~120 m pod hrází (${z.toFixed(2)})`);
+  data[g.indexOf(150, 440)] = 250; // díra v DMR
+  assert.ok(Math.abs(valleyFloor(g, line) - z) < 0.2, 'jedna chybná buňka výsledek nezmění');
+  assert.equal(valleyFloor(g, [[5000, 5000], [5100, 5000]]), null, 'mimo rastr');
 });
 
 test('referenční objem: nekonzistentní prostory A05 → celkový objem', () => {

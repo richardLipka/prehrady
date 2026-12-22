@@ -141,7 +141,8 @@ export function ReservoirPanel() {
         <div className="exist-info">
           <b>{e.nazev}</b> ({e.tok}) – {e.typ ?? ''}, {tr('hráz', 'dam')} {fmt(e.vyska, 1)} m
           <Stats rows={[
-            [tr('Hladina v DMR (sken)', 'Water level in the DEM (scan)'), `${fmt(e.zs, 2)} ${MNM()}`],
+            [e.scan?.empty ? tr('Hladina v DMR (sken, nádrž prázdná)', 'Water level in the DEM (scan, reservoir empty)') : e.scan?.drawdown ? tr('Hladina v DMR (sken, snížená)', 'Water level in the DEM (scan, drawn down)') : tr('Hladina v DMR (sken)', 'Water level in the DEM (scan)'), `${fmt(e.zs, 2)} ${MNM()}`],
+            ...(e.scan?.drawdown && e.scan.shore != null ? [[tr('Břeh vodní plochy ZABAGED v DMR', 'ZABAGED water-body shore in the DEM'), `${fmt(e.scan.shore, 2)} ${MNM()} (${tr('obnažené dno', 'exposed bed')} ${fmt(e.scan.keptArea / 1e4, 1)} ha ${tr('= změřený terén', '= measured terrain')})`]] : []),
             [tr('Syntetické dno u hráze', 'Synthetic bed at the dam'), `${fmt(e.bed, 1)} ${MNM()} (${tr('hloubka', 'depth')} ${fmt(e.fit.Dd, 1)} m, b = ${fmt(e.fit.b, 2)})`],
           ]} />
           <ExistingCompare r={r} e={e} />
@@ -238,8 +239,15 @@ function ExistingCompare({ r, e }) {
     }
   }
   if (e.waterPolyArea) {
-    const m = inRange(e.zs) ? atLevel(r.curve, e.zs + 0.01).area / 1e4 : null;
-    rows.push({ g: tr(`hladina při skenování (${fmt(e.zs, 2)} m n. m.)`, `level at scanning (${fmt(e.zs, 2)} m a.s.l.)`), k: tr('plocha – vodní plocha ZABAGED', 'area – ZABAGED water body'), a: `${fmt(e.waterPolyArea / 1e4, 1)} ha`, m: m != null ? `${fmt(m, 1)} ha` : '–', d: diff(m, e.waterPolyArea / 1e4) });
+    // vodní plocha ZABAGED patří k hladině, při níž byla zmapována: u nádrže snímkované za
+    // snížené hladiny k jejímu břehu v DMR, ne k vodě při skenování
+    const dd = e.scan?.drawdown && e.scan.shore != null, L = dd ? e.scan.shore : e.zs;
+    const m = inRange(L) ? atLevel(r.curve, L + 0.01).area / 1e4 : null;
+    rows.push({
+      g: dd ? tr(`břeh vodní plochy ZABAGED v DMR (${fmt(L, 2)} m n. m.)`, `ZABAGED water-body shore in the DEM (${fmt(L, 2)} m a.s.l.)`) : tr(`hladina při skenování (${fmt(L, 2)} m n. m.)`, `level at scanning (${fmt(L, 2)} m a.s.l.)`),
+      k: tr('plocha – vodní plocha ZABAGED', 'area – ZABAGED water body'), a: `${fmt(e.waterPolyArea / 1e4, 1)} ha`, m: m != null ? `${fmt(m, 1)} ha` : '–', d: diff(m, e.waterPolyArea / 1e4),
+      note: dd ? tr(`při skenování byla voda jen na ${fmt(e.scan.wetArea / 1e4, 1)} ha (${fmt(e.zs, 2)} m n. m.)`, `at scanning the water covered only ${fmt(e.scan.wetArea / 1e4, 1)} ha (${fmt(e.zs, 2)} m a.s.l.)`) : null,
+    });
   }
   if (o.vyska_hraze) {
     const mh = r.crestLevel - r.zFoot;

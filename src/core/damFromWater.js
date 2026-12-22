@@ -68,6 +68,26 @@ export function pickWaterBody(fc, n) {
   return best;
 }
 
+/** Nejmenší pokles terénu za břehem, který ještě znamená hráz [m]. */
+export const MIN_DAM_DROP = 0.8;
+
+/**
+ * Vodní plochy, které se daného polygonu dotýkají (do `gap` m). ZABAGED jednu nádrž někdy
+ * dělí na víc polygonů různých jmen a hráz pak drží sousední (Žinkovský rybník a Labuť).
+ */
+export function touchingBodies(fc, rings, gap = 15) {
+  const out = [], ring = rings[0];
+  for (const f of fc.features) {
+    const g = f.geometry; if (!g) continue;
+    for (const rr of g.type === 'MultiPolygon' ? g.coordinates : g.type === 'Polygon' ? [g.coordinates] : []) {
+      if (rr[0][0][0] === ring[0][0] && rr[0][0][1] === ring[0][1] && rr[0].length === ring.length) continue; // týž
+      if (Math.abs(ringArea(rr[0])) < 2000) continue;
+      if (rr[0].some(([x, y]) => distToRing(x, y, ring) <= gap) || ring.some(([x, y]) => distToRing(x, y, rr[0]) <= gap)) out.push(rr);
+    }
+  }
+  return out;
+}
+
 /**
  * @param {import('./grid.js').Grid} grid DMR pokrývající polygon + ~100 m
  * @param {number[][][]} rings polygon vodní plochy (EPSG:5514)
@@ -130,7 +150,7 @@ export function damFromWaterBody(grid, rings, { step = 5 } = {}) {
     if (r.idx.length * step < 20) continue; // kratší než 20 m: propustek, příkop
     let m = Infinity; for (const i of r.idx) m = Math.min(m, low[i]);
     r.drop = zs - m;
-    if (r.drop >= 0.8) sig.push(r);
+    if (r.drop >= MIN_DAM_DROP) sig.push(r);
   }
   if (!sig.length) { // jen mělké poklesy (nízká hráz, DMR pod korunou zarostlý): nejvýraznější úsek
     const any = runs.filter((r) => r.drop != null).sort((p, q) => q.drop - p.drop)[0];

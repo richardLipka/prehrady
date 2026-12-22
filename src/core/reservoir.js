@@ -18,7 +18,8 @@ import { MinHeap } from './heap.js';
 import { rasterizePolyline, samplePolyline, polylineLength } from './rasterize.js';
 import { t as tr, locale } from './i18n.js';
 
-const DAM = 2, SEEN = 1;
+// stav buňky: 0 = nenavštíveno, SEEN = semínko, DAM = bariéra, FROM + k = zaplaveno ze směru k
+const DAM = 2, SEEN = 1, FROM = 8;
 
 /**
  * Šíření ze semínka. Vrací pořadí buněk, jejich úrovně napojení a diagnostiku.
@@ -32,6 +33,10 @@ const DAM = 2, SEEN = 1;
  *   tůň, blok DMR skenovaný při nižší hladině) přeliv není – voda ji zaplaví.
  * @param {boolean} [o.stopAtSpill=true]
  * @param {Float32Array} [o.levels] výstupní pole úrovní (NaN = nedosaženo)
+ * @returns {{order:Int32Array, count:number, spill:{level:number, cell:number, saddle:number}|null, edge:object}}
+ *   spill.cell = první nízká buňka za přelivem, spill.saddle = sedlo: první buňka cesty od
+ *   nádrže k ní, na níž voda vystoupala na přelivnou hladinu (tam se odtok dá uzavřít);
+ *   určí se jen s `o.levels`
  */
 export function priorityFlood(grid, state, seeds, o) {
   const { width: W, height: H, data: z } = grid;
@@ -71,6 +76,16 @@ export function priorityFlood(grid, state, seeds, o) {
     o.pits && o.pits.push({ cell: c0, cells: reg.length });
     return true;
   };
+  // Zpět po cestě vody z buňky c, dokud předchozí buňka leží taky na hladině L. (Poslední buňka,
+  // na níž hladina stoupla, nestačí: stejně vysokých buněk je v rastru víc a mohou být jinde.)
+  const saddleOf = (c, L) => {
+    while (levels && state[c] >= FROM) {
+      const k = state[c] - FROM, p = c - DR[k] * W - DC[k];
+      if (levels[p] < L) break;
+      c = p;
+    }
+    return c;
+  };
   while (heap.size) {
     const c = heap.pop();
     const L = heap.lastKey;
@@ -79,7 +94,7 @@ export function priorityFlood(grid, state, seeds, o) {
     order[n++] = c;
     if (levels) levels[c] = L;
     if (!spill && z[c] < o.spillBelow && !(o.spillIgnore && o.spillIgnore[c]) && !(pitOk && pitOk[c]) && !closedPit(c)) {
-      spill = { level: L, cell: c };
+      spill = { level: L, cell: c, saddle: saddleOf(c, L) };
       if (o.stopAtSpill !== false) break;
     }
     const col = c % W, row = (c - col) / W;
@@ -99,7 +114,7 @@ export function priorityFlood(grid, state, seeds, o) {
         if (L < edge.level) edge.level = L;
         continue;
       }
-      state[nb] = SEEN;
+      state[nb] = FROM + k;
       heap.push(zn > L ? zn : L, nb);
     }
   }
@@ -223,15 +238,8 @@ export function computeReservoir(grid, damLine, opt = {}) {
   const maxLevel = Math.min(crestLevel, spillLevel - 0.01);
 
   // 5) křivka H–A–V z prefixových součtů (order je seřazené podle úrovně)
-  const a = grid.cellArea;
-  const hs = [], As = [], Vs = [];
-  let p = 0, cnt = 0, sumZ = 0;
-  const order = fl.order;
   const h0 = Math.ceil(Math.min(zFoot, zSeed) / step) * step;
-  for (let h = h0; h <= maxLevel + 1e-9; h += step) {
-    while (p < order.length && levels[order[p]] <= h) { cnt++; sumZ += z[order[p]]; p++; }
-    hs.push(h); As.push(cnt * a); Vs.push((cnt * h - sumZ) * a);
-  }
+  const curve = buildCurve(levels, fl.order, z, grid.cellArea, h0, maxLevel, step);
 
   // 6) geometrie hráze při koruně
   const dam = damGeometry(grid, damLine, crestLevel, opt);
@@ -239,12 +247,54 @@ export function computeReservoir(grid, damLine, opt = {}) {
   return {
     grid, levels, order: fl.order, damCells, side, sideTest,
     zFoot, zSeed, footXY: [fx, fy], crestLevel, maxLevel,
-    spill: fl.spill ? { level: spillLevel, xy: grid.center(fl.spill.cell) } : null,
+    spill: fl.spill ? { level: spillLevel, xy: grid.center(fl.spill.cell), saddle: grid.center(fl.spill.saddle) } : null,
     edge: fl.edge,
-    curve: { h: hs, area: As, volume: Vs },
+    curve,
     dam,
     ms: performance.now() - t0,
   };
+}
+
+/** Úrovně jsou Float32: buňka na hladině zadané v cm smí být o zaokrouhlení výš. */
+const LEVEL_EPS = 1e-4;
+
+/**
+ * Křivka H–A–V: plocha a objem v uzlech jsou přesné součty přes buňky. Uzly jsou po `step`,
+ * poslední na maximální hladině. Kde plocha v kroku vzroste o víc než 1 %, krok se půlí až
+ * na 1 cm: vodní plocha existující nádrže je v DMR rovina, takže celá přibude v jediném
+ * centimetru a přímka mezi uzly po 0,25 m by plochu i objem kolem hladiny zkreslila.
+ * @param {Float32Array} levels úrovně napojení
+ * @param {Int32Array} order buňky seřazené podle úrovně
+ */
+export function buildCurve(levels, order, z, cellArea, h0, maxLevel, step = 0.25) {
+  const count = (h) => { // počet buněk s úrovní nejvýš h
+    let lo = 0, hi = order.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (levels[order[m]] <= h + LEVEL_EPS) lo = m + 1; else hi = m; }
+    return lo;
+  };
+  const nodes = [];
+  const split = (h1, c1, h2, c2) => {
+    if (c2 - c1 > 0.01 * c2 && h2 - h1 > 0.015) {
+      const m = Math.round((h1 + h2) * 50) / 100, cm = count(m); // střed na celé cm
+      split(h1, c1, m, cm); split(m, cm, h2, c2);
+    } else nodes.push([h2, c2]);
+  };
+  if (h0 <= maxLevel + 1e-9) {
+    let h = h0, c = count(h0);
+    nodes.push([h, c]);
+    while (h < maxLevel - 1e-3) {
+      const h2 = Math.min(h + step, maxLevel), c2 = count(h2);
+      split(h, c, h2, c2);
+      h = h2; c = c2;
+    }
+  }
+  const area = [], volume = [];
+  let p = 0, sumZ = 0;
+  for (const [h, c] of nodes) {
+    while (p < c) sumZ += z[order[p++]];
+    area.push(c * cellArea); volume.push(Math.max(0, c * h - sumZ) * cellArea);
+  }
+  return { h: nodes.map((q) => q[0]), area, volume };
 }
 
 /** Plocha [m²] a objem [m³] nádrže pro hladinu h (interpolací z křivky H–A–V). */
@@ -252,8 +302,8 @@ export function atLevel(curve, h) {
   const { h: H, area: A, volume: V } = curve;
   if (!H.length || h < H[0]) return { area: 0, volume: 0 };
   if (h >= H[H.length - 1]) return { area: A[A.length - 1], volume: V[V.length - 1] };
-  let i = 0;
-  while (H[i + 1] < h) i++;
+  let i = 0, j = H.length - 1; // H[i] <= h < H[j]
+  while (j - i > 1) { const m = (i + j) >> 1; if (H[m] <= h) i = m; else j = m; }
   const t = (h - H[i]) / (H[i + 1] - H[i]);
   return { area: A[i] + t * (A[i + 1] - A[i]), volume: V[i] + t * (V[i + 1] - V[i]) };
 }
@@ -279,8 +329,8 @@ export function depthAt(res, h) {
   const bb = [Infinity, Infinity, -Infinity, -Infinity];
   for (let k = 0; k < order.length; k++) {
     const c = order[k];
-    if (levels[c] > h) break;
-    const d = h - grid.data[c];
+    if (levels[c] > h + LEVEL_EPS) break;
+    const d = Math.max(0, h - grid.data[c]);
     depth[c] = d; n++; if (d > maxD) maxD = d;
     const col = c % grid.width, row = (c - col) / grid.width;
     if (col < bb[0]) bb[0] = col; if (row < bb[1]) bb[1] = row;

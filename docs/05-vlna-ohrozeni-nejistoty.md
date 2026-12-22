@@ -25,6 +25,52 @@ aplikaci z toho plyne:
 - rychlosti v bezprostředním okolí průlomu jsou nejméně přesné; v aplikaci se omezují
   na 20 m/s. Ohrožení u hráze je tam stejně H6 a na třídě se to neprojeví.
 
+**Strop průtoku hranou.** Bez advekčního členu rovnice neznají kritický průtok. V ustáleném
+stavu platí ∂η/∂x = −S_f, hladina tedy zastupuje čáru energie a výtok z nádrže nic
+neomezí. Když řešič hlídá jen kladnost hloubek, teče průlomem až asi třikrát víc vody,
+než při dané hladině připouští kritický průtok, a v bystřinném proudění (Fr > 1) se
+hloubky rozkmitají. Řešič (`inertial.js`) proto tok hranou omezuje; h_f je hloubka proudění na hraně:
+
+- nádrž a průlom, kde se voda rozbíhá z klidu: nejvýš kritický průtok přes širokou korunu,
+  q ≤ √g·(⅔·h_f)^1,5 ≈ 0,54·h_f·√(g·h_f);
+- údolí: kde to udrží sklon dna, i víc, a to do rovnoměrného průtoku podle Manninga,
+  nejvýš však Fr = 1, tj. q ≤ h_f·√(g·h_f);
+- kladnost hloubek: kdyby z buňky za krok odteklo víc vody, než v ní je, všechny její odtoky
+  se poměrně zmenší, takže se objem zachová;
+- časový krok: kromě CFL podle nejhlubší vody platí Δt ≤ 0,85·Δx/(v + √(g·h)), protože
+  rychlá voda ve strmém údolí potřebuje krok kratší.
+
+Původní strop q ≤ h·Δx/(4·Δt) odpovídal rychlosti 0,36·√(g·h_max) podle nejhlubší vody
+v celé oblasti. Hluboký průlom proto škrtil a mělkým pouštěl víc než kritický průtok.
+Kulminační výtok [m³/s] na stejných datech (síť 20 m, průlom celým tělesem hráze, prosinec
+2026) ve srovnání s úplnými rovnicemi (vlastní řešič HLLC s hydrostatickou rekonstrukcí,
+není součástí aplikace) a s empirickými vztahy z [01-reserse.md](01-reserse.md):
+
+| Nádrž | úplné SWE, 1. / 2. řád | původní strop | jen kladnost | současný strop | Froehlich 1995 (rozpětí vztahů) |
+|---|---|---|---|---|---|
+| Hostivař | 863 / 881 | 820 | 1 144 | 920 | 1 020 (997–2 023) |
+| Žlutice | 3 379 / 3 678 | 3 661 | 4 694 | 3 733 | 3 694 (3 440–6 598) |
+| Klíčava (okamžitý průlom) | 14 888 / 15 738 | 14 606 | 22 986 | 16 596 | 5 232 (3 489–12 788) |
+| Janov (okamžitý průlom) | 12 452 / 13 289 | 12 029 | 16 092 | 11 188 | 4 511 (1 955–21 538) |
+| Jirkov | 3 718 / 4 191 | 3 718 | 5 386 | 4 007 | 4 884 (2 183–21 562) |
+| Souš | 1 359 / 1 425 | 1 946 | 2 620 | 1 608 | 2 520 (2 348–5 331) |
+| Josefův Důl | 4 096 / 4 104 | 5 775 | 9 256 | 4 300 | 8 770 (5 519–18 479) |
+| odchylka od průměru SWE | | −7 až +41 % | +25 až +126 % | −13 až +16 % | |
+
+Froehlichův vztah platí pro sypané hráze; okamžitý průlom betonové nebo zděné hráze dává
+i v úplných rovnicích kulminaci asi třikrát vyšší. U Souše a Josefova Dolu drží výtok pod
+empirickými vztahy tvar průlomu na síti (pod hrází zůstává práh), ne strop. Co zůstává
+nepřesné:
+
+- na jemnější síti (10 a 5 m; ověřeno na prvních třech nádržích) vychází kulminace
+  o 10–26 % nad úplnými rovnicemi;
+- nad Fr = 1 teče voda pomaleji, než má: ve strmém údolí pod Janovem dorazí vlna do 4 km
+  za 12,5 min místo 8–9 min (s původním stropem za 16 min).
+
+Výpočet je o 22–43 % delší než s původním stropem, protože kroků je o 4–24 % víc a každý
+stojí víc (výchozí nastavení 4 h, 20 m, 12 km: Hostivař 16 s místo 13 s, Žlutice 53 s místo
+37 s, Klíčava 94 s místo 70 s). Chování hlídají testy v `test/inertial.test.js`.
+
 ## 2. Nejvyšší stav při klesání hladiny (kulminace)
 
 Řešič při každém kroku aktualizuje v buňce `hmax` a s ním **čas kulminace** `tPeak`

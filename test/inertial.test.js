@@ -38,6 +38,88 @@ test('2D inertial: otevřená hranice odvádí vodu ze svahu', () => {
   assert.ok(Math.abs(V0 - V1 - s.outflowVolume) / V0 < 0.02, `bilance ${V0} ${V1} ${s.outflowVolume}`);
 });
 
+/** Koryto o jednom řádku mezi stěnami – 1D úloha ve 2D řešiči. */
+function channel(z, h, o) {
+  const W = z.length, Z = new Float32Array(3 * W).fill(NaN), D = new Float32Array(3 * W);
+  Z.set(z, W); D.set(h, W);
+  const s = new InertialSolver({ z: Z, h: D, width: W, height: 3, ...o });
+  return { s, h: s.h.subarray(W, 2 * W), q: (i) => s.qx[W + 1 + i] };
+}
+
+test('2D inertial: z nádrže přepadá nejvýš kritický průtok, ať je jakkoli hluboká', () => {
+  const H = 8, sill = 60, W = 110;
+  for (const deep of [5, 60]) {
+    const z = Float32Array.from({ length: W }, (_, i) => (i < sill ? -deep : i < sill + 3 ? 0 : -deep - 30));
+    const { s, h, q } = channel(z, z.map((v, i) => (i < sill ? H - v : 0)), { dx: 20, manning: 0.03 });
+    let Q = 0, E = 0, n = 0;
+    while (s.t < 900) {
+      s.step(2);
+      for (let i = 0; i < 30; i++) h[i] = H + deep; // vzdálená část nádrže drží hladinu
+      if (s.t > 600) { Q += q(sill); E += h[sill - 1] - deep; n++; }
+    }
+    const c = Q / n / (Math.sqrt(9.81) * (E / n) ** 1.5); // teorie (2/3)^1,5 = 0,544
+    assert.ok(c > 0.48 && c < 0.56, `nádrž ${deep} m pod korunou: q = ${c.toFixed(3)}·√g·H^1,5`);
+  }
+});
+
+test('2D inertial: členitý suchý terén – hloubky nezáporné bez ořezávání, objem zachován', () => {
+  const W = 90, H = 50, dx = 20, dam = 30;
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const z = new Float32Array(W * H), h = new Float32Array(W * H);
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    const i = r * W + c, side = Math.abs(r - 25) * 1.5;
+    if (c < dam) { z[i] = 100 + side; h[i] = Math.max(0, 125 - z[i]); } // nádrž hluboká 25 m
+    else z[i] = c === dam ? 130 : 100 - (c - dam) * 1.2 + side + 10 * rnd(); // údolí 6 % se skoky až 10 m
+  }
+  const s = new InertialSolver({ z, width: W, height: H, dx, h, boundary: 'closed', manning: 0.045 });
+  s.addBreach({ cells: [23, 24, 25, 26, 27].map((r) => r * W + dam), zEnd: [101, 100, 100, 100, 101], tf: 60 });
+  const V0 = s.totalVolume();
+  let min = 0;
+  while (s.t < 1800) { s.step(); for (const v of s.h) if (v < min) min = v; }
+  assert.equal(min, 0);
+  assert.equal(s.massError, 0, 'záporná hloubka se musela oříznout');
+  assert.ok(Math.abs(s.totalVolume() - V0) / V0 < 1e-5, `objem ${V0} -> ${s.totalVolume()}`);
+  assert.ok(s.h.subarray(25 * W + 80, 25 * W + 90).some((v) => v > 0.5), 'voda došla na konec údolí');
+});
+
+test('2D inertial: čelo vlny na suchu nekmitá', () => {
+  const W = 400, mid = 200; // nádrž 2 km: vlna odražená od jejího konce se do 240 s k hrázi nevrátí
+  const { s, h } = channel(new Float32Array(W), Float32Array.from({ length: W }, (_, i) => (i < mid ? 10 : 0)), { dx: 10, manning: 0.045, boundary: 'closed' });
+  const wet = new Uint8Array(W);
+  while (s.t < 240) {
+    s.step();
+    for (let i = mid; i < W; i++) {
+      assert.ok(h[i] <= h[i - 1] + 1e-3, `t ${s.t.toFixed(0)} s: hloubka k čelu roste (${h[i - 1].toFixed(3)} → ${h[i].toFixed(3)} m)`);
+      if (h[i] > 0.01) wet[i] = 1; else assert.ok(!wet[i], `t ${s.t.toFixed(0)} s: buňka ${i} za čelem vyschla`);
+    }
+  }
+  assert.ok(wet[mid + 80], 'čelo došlo aspoň 800 m od hráze');
+});
+
+test('2D inertial: bystřinné koryto se ustálí a nekmitá', () => {
+  // nejhorší případ pro stabilitu: krok určuje sama voda ve strmém korytě (nádrž už je prázdná)
+  const W = 200, H = 5, dx = 20, S = 0.02, n = 0.03, q0 = 40;
+  const hn = (q0 * n / Math.sqrt(S)) ** 0.6; // normálová hloubka, Fr = 1,9
+  const z = new Float32Array(W * H);
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    z[r * W + c] = r === 0 || r === H - 1 || c === 0 ? NaN : (W - c) * dx * S + 0.1 * Math.sin(2.1 * c + r);
+  }
+  const s = new InertialSolver({ z, width: W, height: H, dx, manning: n });
+  for (const r of [1, 2, 3]) s.addSource(r * W + 1, () => q0 * dx);
+  const cells = [60, 100, 140].map((c) => 2 * W + c), sum = [0, 0, 0], sq = [0, 0, 0];
+  let k = 0;
+  while (s.t < 1500) {
+    s.step();
+    if (s.t > 1200) { cells.forEach((i, j) => { sum[j] += s.h[i]; sq[j] += s.h[i] ** 2; }); k++; }
+  }
+  for (let j = 0; j < 3; j++) {
+    const m = sum[j] / k, sd = Math.sqrt(Math.max(0, sq[j] / k - m * m));
+    assert.ok(sd < 0.01 * m, `hloubka kolísá o ${(100 * sd / m).toFixed(1)} %`);
+    assert.ok(m > hn && m < 1.8 * hn, `hloubka ${m.toFixed(2)} m, normálová ${hn.toFixed(2)} m`);
+  }
+});
+
 test('Froehlich 2008 a regresní kulminace dávají řádově shodné hodnoty', () => {
   const p = froehlich2008({ volume: 10e6, height: 25 });
   assert.ok(p.avgWidth > 50 && p.avgWidth < 200, `B=${p.avgWidth}`);

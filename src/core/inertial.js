@@ -7,14 +7,51 @@
 //   q⁺ = [θ·q + (1−θ)/2·(q₋ + q₊) − g·h_f·Δt·∂η/∂x] / [1 + g·Δt·n²·|q| / h_f^(7/3)]
 //   h_f = max(η1, η2) − max(z1, z2)   (hloubka proudění na hraně)
 // a hloubky se aktualizují rovnicí kontinuity. Explicitní schéma, časový krok podle
-// CFL:  Δt = α·Δx / √(g·h_max),  α ≈ 0.7.
+// CFL:  Δt = α·Δx / √(g·h_max),  α ≈ 0.7;  teče-li hluboká voda rychle, je krok kratší (WAVE_CFL).
 // Konvektivní člen je zanedbán – pro rychlé nadkritické proudění v prudkých údolích
 // je to zjednodušení (viz docs), pro odhad rozlivu a časů doběhu je přesnost obvyklá
 // (benchmarky Environment Agency UK, Néelz & Pender 2013).
 //
+// Bez konvektivního členu schéma nezná kritický průtok: průlomem by pustilo až asi třikrát
+// víc, než je fyzikálně možné, a v bystřinném proudění (Fr > 1) se rozkmitá. Tok hranou proto
+// omezuje capFlow a kladnost hloubek hlídá poměrné zmenšení odtoků z buňky. Srovnání
+// s úplnými rovnicemi mělké vody: docs/05-vlna-ohrozeni-nejistoty.md, kap. 1.
+//
 // Výpočet běží jen v "aktivní" obálce mokrých buněk, takže na začátku je velmi rychlý.
 
 const g = 9.81;
+/** (2/3)^1,5 – kritický průtok √g·(2/3·E)^1,5 při energetické výšce E jako násobek √g·E^1,5. */
+const CRIT = (2 / 3) ** 1.5;
+/** Buňka s menší hloubkou [m] vodu nevydává – zbytek po vyprázdnění by jinak klesal donekonečna. */
+const DRY = 1e-9;
+/**
+ * Tok na stropu postupuje jako kinematická vlna rychlostí 1,5·v. Spolu s příčnou gravitační
+ * vlnou je schéma stabilní pro 1,5·v·Δt/Δx + g·h·(Δt/Δx)² ≤ 1; s rezervou to splní
+ * Δt ≤ 0,85·Δx/(v + √(g·h)). Rozhoduje hlavně tehdy, když nejhlubší voda už teče údolím.
+ */
+const WAVE_CFL = 0.85;
+
+/**
+ * Strop toku hranou [m²/s]. V ustáleném stavu má rovnice bez konvektivního členu tvar
+ * ∂η/∂x = −S_f, hladina v ní tedy zastupuje čáru energie a hloubka na hraně hf energetickou
+ * výšku nad dnem. Té odpovídá nejvýš kritický průtok √g·(2/3·hf)^1,5 (přepad přes širokou
+ * korunu). Rychleji smí voda jen tam, kde to udrží sklon dna: do rovnoměrného průtoku
+ * podle Manninga, nejvýš však Fr = 1 (nad ním je schéma nestabilní).
+ * @param {number} q tok hranou
+ * @param {number} hf hloubka proudění na hraně [m]
+ * @param {number} S0 sklon dna ve směru toku (≤ 0 = jen kritický průtok)
+ * @param {number} n2 kvadrát Manningova součinitele
+ */
+function capFlow(q, hf, S0, n2) {
+  const c = Math.sqrt(g * hf) * hf; // Fr = 1
+  let m = CRIT * c;
+  if (q <= m && q >= -m) return q; // většina hran
+  if (S0 > 0) {
+    const qn = Math.cbrt(hf * hf) * hf * Math.sqrt(S0 / n2);
+    if (qn > m) m = qn < c ? qn : c;
+  }
+  return q > m ? m : q < -m ? -m : q;
+}
 
 export class InertialSolver {
   /**
@@ -45,6 +82,7 @@ export class InertialSolver {
     this.arrival = new Float32Array(N).fill(NaN); // čas příchodu vody > arrivalDepth
     this.arrivalDepth = o.arrivalDepth ?? 0.1;
     this.initialWet = new Uint8Array(N);
+    this.fromRest = new Uint8Array(N); // nádrž a průlom: voda se rozbíhá z klidu (viz capFlow)
     // obálky pro mapu ohrožení a dynamiku vlny (jen buňky mimo počáteční vodu)
     this.vmax = new Float32Array(N);   // max. rychlost [m/s]
     this.vxAtMax = new Float32Array(N); this.vyAtMax = new Float32Array(N); // směr při max. rychlosti
@@ -55,9 +93,10 @@ export class InertialSolver {
     this.vCap = o.vCap ?? 20;           // horní mez rychlosti (numerické špičky na čele vlny)
     this.outflowVolume = 0; this.massError = 0;
     this.breaches = []; this.sources = [];
+    this.waveSpeed = 0; // max(v + √(g·h)) v hluboké vodě v minulém kroku [m/s]
     let hm = 0;
     for (let i = 0; i < N; i++) {
-      if (this.h[i] > 0) { this.initialWet[i] = 1; this.hmax[i] = this.h[i]; if (this.h[i] > hm) hm = this.h[i]; }
+      if (this.h[i] > 0) { this.initialWet[i] = 1; this.fromRest[i] = 1; this.hmax[i] = this.h[i]; if (this.h[i] > hm) hm = this.h[i]; }
     }
     this.hMaxActive = hm;
     this._bbox();
@@ -81,6 +120,7 @@ export class InertialSolver {
    */
   addBreach(b) {
     this.breaches.push({ ...b, zStart: Float32Array.from(b.cells, (c) => this.z[c]), t0: b.t0 ?? 0 });
+    for (const c of b.cells) this.fromRest[c] = 1;
     this._bbox();
   }
 
@@ -113,8 +153,9 @@ export class InertialSolver {
 
   /** Jeden časový krok; vrací Δt. */
   step(dtMax = 10) {
-    const { W, H, dx, z, h, qx, qy, theta, hmin } = this;
-    const dt = Math.min(dtMax, this.alpha * dx / Math.sqrt(g * Math.max(this.hMaxActive, 0.01)));
+    const { W, H, dx, z, h, qx, qy, theta, hmin, fromRest } = this;
+    let dt = Math.min(dtMax, this.alpha * dx / Math.sqrt(g * Math.max(this.hMaxActive, 0.01)));
+    if (this.waveSpeed > 0) dt = Math.min(dt, WAVE_CFL * dx / this.waveSpeed);
     const t = this.t;
     // průlomy
     for (const b of this.breaches) {
@@ -124,19 +165,20 @@ export class InertialSolver {
     const [c0, c1, r0, r1] = this.act;
     if (c1 < c0) { this.t += dt; return dt; }
     const n2 = this.n2, n2c = this.n2c;
-    const qcap = dx / (4 * dt); // omezení odtoku z buňky (kladnost hloubek)
     const S0 = 1e-3;
+    // volný odtok okrajem: rovnoměrné proudění při sklonu S0, nejvýš kritický průtok
+    const qEdge = (cell) => {
+      const hc = h[cell];
+      if (!(hc > hmin)) return 0;
+      return Math.min(hc ** (5 / 3) * Math.sqrt(S0) / Math.sqrt(n2 ? n2[cell] : n2c), CRIT * Math.sqrt(g * hc) * hc);
+    };
     // --- průtoky ve směru x (hrana i mezi sloupci i-1 a i)
     for (let r = r0; r <= r1; r++) {
       const row = r * W, frow = r * (W + 1);
       for (let i = c0; i <= c1 + 1; i++) {
         const f = frow + i;
         if (i === 0 || i === W) { // okraj oblasti
-          if (this.boundary === 'open') {
-            const cell = row + (i === 0 ? 0 : W - 1), hc = h[cell];
-            const q = hc > hmin ? (hc ** (5 / 3)) * Math.sqrt(S0) / Math.sqrt(n2 ? n2[cell] : n2c) : 0;
-            qx[f] = i === 0 ? -Math.min(q, hc * qcap) : Math.min(q, hc * qcap);
-          }
+          if (this.boundary === 'open') qx[f] = i === 0 ? -qEdge(row) : qEdge(row + W - 1);
           continue;
         }
         const a = row + i - 1, b = a + 1;
@@ -146,9 +188,11 @@ export class InertialSolver {
         const q0 = qx[f];
         const qa = theta * q0 + 0.5 * (1 - theta) * (qx[f - 1] + qx[f + 1]);
         const nn = n2 ? 0.5 * (n2[a] + n2[b]) : n2c;
-        let q = (qa - g * hf * dt * (eb - ea) / dx) / (1 + g * dt * nn * Math.abs(q0) / (hf * hf * Math.cbrt(hf)));
-        if (q > 0) { const m = h[a] * qcap; if (q > m) q = m; } else { const m = h[b] * qcap; if (-q > m) q = -m; }
-        qx[f] = q;
+        const q = (qa - g * hf * dt * (eb - ea) / dx) / (1 + g * dt * nn * Math.abs(q0) / (hf * hf * Math.cbrt(hf)));
+        // ze suché buňky voda neodtéká (setrvačnost toku z doby, kdy byla mokrá)
+        if (!(h[q > 0 ? a : b] > DRY)) { qx[f] = 0; continue; }
+        const slope = fromRest[a] | fromRest[b] ? 0 : (q > 0 ? za - zb : zb - za) / dx;
+        qx[f] = capFlow(q, hf, slope, nn);
       }
     }
     // --- průtoky ve směru y (hrana j mezi řádky j-1 (sever) a j (jih)), kladně k jihu
@@ -157,11 +201,7 @@ export class InertialSolver {
       for (let c = c0; c <= c1; c++) {
         const f = frow + c;
         if (j === 0 || j === H) {
-          if (this.boundary === 'open') {
-            const cell = (j === 0 ? 0 : H - 1) * W + c, hc = h[cell];
-            const q = hc > hmin ? (hc ** (5 / 3)) * Math.sqrt(S0) / Math.sqrt(n2 ? n2[cell] : n2c) : 0;
-            qy[f] = j === 0 ? -Math.min(q, hc * qcap) : Math.min(q, hc * qcap);
-          }
+          if (this.boundary === 'open') qy[f] = j === 0 ? -qEdge(c) : qEdge((H - 1) * W + c);
           continue;
         }
         const a = (j - 1) * W + c, b = a + W;
@@ -171,15 +211,40 @@ export class InertialSolver {
         const q0 = qy[f];
         const qa = theta * q0 + 0.5 * (1 - theta) * (qy[f - W] + qy[f + W]);
         const nn = n2 ? 0.5 * (n2[a] + n2[b]) : n2c;
-        let q = (qa - g * hf * dt * (eb - ea) / dx) / (1 + g * dt * nn * Math.abs(q0) / (hf * hf * Math.cbrt(hf)));
-        if (q > 0) { const m = h[a] * qcap; if (q > m) q = m; } else { const m = h[b] * qcap; if (-q > m) q = -m; }
-        qy[f] = q;
+        const q = (qa - g * hf * dt * (eb - ea) / dx) / (1 + g * dt * nn * Math.abs(q0) / (hf * hf * Math.cbrt(hf)));
+        // ze suché buňky voda neodtéká (setrvačnost toku z doby, kdy byla mokrá)
+        if (!(h[q > 0 ? a : b] > DRY)) { qy[f] = 0; continue; }
+        const slope = fromRest[a] | fromRest[b] ? 0 : (q > 0 ? za - zb : zb - za) / dx;
+        qy[f] = capFlow(q, hf, slope, nn);
       }
     }
     // --- zdroje
     for (const s of this.sources) h[s.cell] += s.Q(t) * dt / (dx * dx);
+    // --- kladnost hloubek: buňka za krok nevydá víc vody, než v ní je; každá hrana má jedinou
+    // buňku proti proudu, takže se odtoky zmenší bez ohledu na pořadí a objem se zachová
+    const k = dt / dx, hDeep = 0.15 * this.hMaxActive; // mělčí voda krok neurčí (v ≤ √(g·h) na hranu)
+    let wave = 0;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const i = r * W + c, hc = h[i];
+        if (!(hc > DRY)) continue;
+        const fx = r * (W + 1) + c, fy = r * W + c;
+        const qw = qx[fx], qe = qx[fx + 1], qn = qy[fy], qs = qy[fy + W];
+        const out = k * ((qe > 0 ? qe : 0) - (qw < 0 ? qw : 0) + (qs > 0 ? qs : 0) - (qn < 0 ? qn : 0));
+        if (hc > hDeep) {
+          const v = Math.min(out / hc, 1) / k + Math.sqrt(g * hc);
+          if (v > wave) wave = v;
+        }
+        if (out <= hc) continue;
+        const s = (1 - 1e-6) * hc / out; // rezerva na zaokrouhlení v jednoduché přesnosti
+        if (qe > 0) qx[fx + 1] = qe * s;
+        if (qw < 0) qx[fx] = qw * s;
+        if (qs > 0) qy[fy + W] = qs * s;
+        if (qn < 0) qy[fy] = qn * s;
+      }
+    }
+    this.waveSpeed = wave;
     // --- kontinuita
-    const k = dt / dx;
     let hm = 0, nc0 = W, nc1 = -1, nr0 = H, nr1 = -1, out = 0;
     const tArr = t + dt, ad = this.arrivalDepth;
     for (let r = r0; r <= r1; r++) {

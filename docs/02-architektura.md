@@ -7,7 +7,7 @@ stahuje **jen okolí řešené hráze**, a to po pevných dlaždicích, které l
 
 | vrstva | kde je | jak se načítá | velikost v paměti |
 |---|---|---|---|
-| DMR 2/5/10 m | ČÚZK ImageServer (CORS) | dlaždice 1000×1000 px zarovnané na mřížku EPSG:5514, `exportImage?format=bsq` (Float32 + bitová maska) | 4 MB / dlaždici v paměti (LRU); na disku Cache API komprimovaně ~0,75 MB, strop 300 MB (viz níže) |
+| DMR 2/5/10 m | ČÚZK ImageServer (CORS) | dlaždice 1000×1000 px zarovnané na mřížku EPSG:5514, `exportImage?format=bsq` (Float32 + bitová maska) | 4 MB / dlaždici v paměti (LRU); na disku Cache API komprimovaně ~1,3 MB, strop 300 MB (viz níže) |
 | budovy, obce, části obcí, toky, hráze | ČÚZK RÚIAN / ZABAGED REST (CORS) | `query` podle obálky zátopy, GeoJSON, stránkování po 2000 | jen zasažená oblast |
 | rozvodnice povodí (ČHMÚ) | `public/data/povodi/<tx>_<ty>.json` | dlaždice 20 × 20 km (EPSG:32633), zjednodušeno DP 15 m, celkem 27 MB / 273 souborů; načte se 1 dlaždice | ~100 kB |
 | vodoměrné stanice | `public/data/stanice.json` | celé (830 stanic, Qa, M-denní průtoky) | 250 kB |
@@ -61,14 +61,16 @@ prehrady/
 │  │  ├─ inertial.js          2D local-inertial model (LISFLOOD-FP), obálky v, h·v, kulminace
 │  │  ├─ hazard.js            třídy ohrožení AIDR 7-3, intenzita IP, průběh v bodě
 │  │  ├─ lineTracker.js       přerušení silnic a železnic (> 0,3 m)
-│  │  ├─ damBreak.js          sestavení 2D úlohy: nádrž + hráz + průlom
+│  │  ├─ damBreak.js          sestavení 2D úlohy: nádrž + hráz + průlom (u existující celým tělesem)
 │  │  ├─ damProfile.js        profil terénu pod osou hráze, kontrola tvaru (lomy, zavázání)
 │  │  ├─ riverNet.js          říční síť: úsek pod hrází, povodí proti proudu, strom přítoků
-│  │  ├─ shoreline.js         zpřesnění okraje zátopy na DMR 5G 2 m, břehová čára (marching squares)
+│  │  ├─ shoreline.js         zpřesnění okraje zátopy na DMR 5G 2 m, břehová čára (marching squares),
+│  │  │                       síť hladiny a zjemněný terén u břehu pro 3D
+│  │  ├─ waveSurface.js       hladina vlny na vrcholech terénu 3D (okraj ve vrstevnici)
 │  │  ├─ bathymetry.js        syntetické dno nádrže (vzdálenosti, kalibrace na objem)
 │  │  ├─ existingDam.js       existující nádrž: hráz a hladina ze ZABAGED, dno, zátopa
 │  │  ├─ a05.js               výklad objemů prostorů DIBAVOD A05 (fyzikální kontrola)
-│  │  ├─ waterLevel.js        zarovnání hladiny v DMR (bloky jiné hladiny, obnažené dno)
+│  │  ├─ waterLevel.js        zarovnání hladiny v DMR (bloky jiné hladiny, obnažené dno, snížená nádrž: břehová izočára, rovinná voda)
 │  │  ├─ buildingTracker.js   průběžně sledované budovy a objekty při protržení
 │  │  ├─ i18n.js              jazyk rozhraní: t('česky', 'English'), čísla podle jazyka
 │  │  └─ damFromWater.js      osa hráze rybníka z vodní plochy a DMR (když v ZABAGED chybí)
@@ -98,8 +100,10 @@ prehrady/
 │  ├─ prepare_data.py         raw → public/data (nádrže, stanice, povodí, denní průtoky)
 │  ├─ analyze.mjs             analýza lokality z příkazové řádky (stejné jádro)
 │  ├─ validate-reservoirs.mjs validace zátopy na existujících nádržích (DIBAVOD A05)
+│  ├─ verify-level.mjs      nezávislé ověření hladiny a objemu modelu (docs/06, kap. 7)
 │  ├─ existing-dams.mjs     validace syntetického dna existujících nádrží
 │  ├─ batch-reservoirs.mjs  dávkové zpracování všech nádrží → public/data/nadrze-tvar.json
+│  ├─ prepare-nadrze.mjs    vektory ZABAGED k nádržím → public/data/nadrze/<id>.json
 │  └─ nodeFetch.mjs           diskově cachovaný fetch pro Node
 ├─ test/                      node:test – analytické údolí, zachování hmoty, průlom, plnění
 └─ docs/                      rešerše, architektura
@@ -126,10 +130,20 @@ Tlačítko „3D“ v mapě vezme aktuální výřez (nejvýš 30 × 30 km) a ro
 aby síť měla nejvýš ~700 × 700 vrcholů (2–40 m). Podklad (ZTM nebo ortofoto) se stáhne
 z ArcGIS `MapServer/export` ČÚZK **přímo v S-JTSK** se stejnou obálkou jako mřížka DMR,
 takže textura sedí bez přepočtu. Převýšení je jen měřítko osy z celé scény – posuvník
-nic nepřepočítává. Voda je samostatná průsvitná plocha: nádrž při zvolené hladině (z 2 m
-mřížky, je-li spočtena), během simulace aktuální snímek vlny; obnovuje se se snímky.
-U existující nádrže se do terénu vloží syntetické dno. Přítoky a hráz se kreslí nad terén.
-three.js (~140 kB gzip) se načítá dynamickým importem až při prvním otevření.
+nic nepřepočítává. U existující nádrže se do terénu vloží syntetické dno. Přítoky a hráz se
+kreslí nad terén. three.js (~140 kB gzip) se načítá dynamickým importem až při prvním otevření.
+
+**Klidná hladina** (`updatePool`, `setPool`) má tutéž břehovou čáru jako mapa. Zdroj je
+nejjemnější mřížka, kterou aplikace má: DMR 5G 2 m načtený pro ostrý okraj, síť zátopy, nebo
+terén 3D.
+- `waterMesh`: vodorovná síť oříznutá břehovou čárou. Celé vodní plochy skládá z pásů, u břehu
+  z trojúhelníků marching squares. Vrcholy sdílí, takže nemá trhliny (Klíčava 18,5 tis.
+  trojúhelníků).
+- `shoreBand`: čtverce terénu, kterými čára prochází, se nahradí jemnými výškami; v prstenci
+  kolem se jemné výšky plynule mění v hrubé, takže pás navazuje beze spár. Stínování a podklad
+  přebírá z hrubého terénu. Strop je 800 tis. trojúhelníků.
+- Hloubku ukazuje textura (nejvýš 2048 px), ne barvy vrcholů.
+- Celý přepočet při změně hladiny trvá ~90 ms (Klíčava, 2 m), u celého Orlíku ~130 ms.
 
 **Přehrávání vlny.** Hlavní vlákno ukládá každý snímek simulace řídce (indexy mokrých buněk
 + hloubka v cm jako Uint16; Pastviny 1 h po 30 s = 121 snímků, 3,2 MB; strop 400 MB, pak se
@@ -138,8 +152,10 @@ Jeden přehrávač (▶/⏸, mezerník, časová osa, rychlost 1–30 min/s, smy
 (zobrazení „přehrávání v čase“) i 3D pohled; mezi snímky lineárně interpoluje hloubky.
 Ve 2D se převzorkování mřížky 5514 do pixelů mapy spočte jednou (`gridPixelMap`) a každý
 krok jen přebarví `<canvas>` vrstvy (`CanvasOverlay`, bez kódování PNG) – ~30 ms na snímek
-(1400 px). Sonda a připnuté body ukazují hloubku v čase přehrávače. Vodní plocha má pevnou topologii (vrcholy terénní sítě), při
-každém kroku se přepíší jen výšky a barvy vrcholů → ~4 ms na snímek u 250 tis. vrcholů.
+(1400 px). Sonda a připnuté body ukazují hloubku v čase přehrávače. Vlna má ve 3D pevnou
+topologii (vrcholy terénní sítě), při každém kroku se přepíší jen výšky a barvy vrcholů.
+Hladinu na vrcholech počítá `waveSurface` bilineárně ze sítě modelu a u břehu ji protáhne
+vodorovně pod terén, aby okraj ležel ve vrstevnici → ~3 ms na snímek u 226 tis. vrcholů.
 
 ## Rozhraní (React)
 
@@ -219,12 +235,15 @@ nádrží s porovnatelnou plochou; objem do ±11 % u všech.
 
 ## Mezipaměť DMR na disku
 
-`tileCache.js`: výšky se zaokrouhlí na cm, zakódují jako odchylka od gradientové predikce
+`tileCache.js`: výšky se zaokrouhlí na mm, zakódují jako odchylka od gradientové predikce
 (levý + horní − levý horní soused, zigzag varint) a zkomprimují `CompressionStream('deflate-raw')`.
-Dlaždice 4,1 MB → ~0,75 MB (5,5×, měřeno na 12 dlaždicích), chyba ≤ 5 mm, dekódování ~60 ms.
+Dlaždice 4,1 MB → ~1,3 MB (medián 39 dlaždic, 10–90 %: 0,84–1,55 MB), dekódování ~20 ms.
+Na mm se zaokrouhlují i čerstvě stažené výšky (`decodeBsq`), takže první výpočet, výpočet
+z mezipaměti i skripty v Node dávají přesně totéž. S přesností na cm (~0,8 MB) to neplatilo:
+vodní hladina se v DMR pozná podle 2. diferencí do 1 cm a zaokrouhlení ji rozbilo.
 Každý záznam nese v hlavičkách čas použití a velikost; po zápisu se nejdéle nepoužité
 záznamy mažou pod strop 300 MB (Web Locks serializují úklid mezi hlavním vláknem
-a workerem). Stará cache `dem-tiles-v1` (nekomprimovaná) se při prvním spuštění smaže.
+a workerem). Starší cache (`dem-tiles-v1`, `dem-v2`) se při prvním spuštění smažou.
 Velikost a tlačítko „vymazat“ jsou v patičce panelu. Stahování z ČÚZK se při chybě 5xx/429
 nebo výpadku spojení opakuje (0,5 / 1,5 / 4,5 s).
 

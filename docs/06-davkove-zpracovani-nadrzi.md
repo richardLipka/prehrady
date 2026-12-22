@@ -5,8 +5,15 @@ Skript `tools/batch-reservoirs.mjs` postupně zpracuje všech 141 nádrží z DI
 u odchylek nad 10 % hledá úpravu a výsledek uloží.
 
 ```
-node tools/batch-reservoirs.mjs [--only název,…] [--from N] [--limit N]
+node tools/batch-reservoirs.mjs [--only název nebo id,…] [--from N] [--limit N] [--merge] [--jobs N]
+node tools/verify-level.mjs [--only název nebo id,…] [--jobs N]        # nezávislá kontrola (kap. 7)
+node tools/prepare-nadrze.mjs --doplnit [--znovu] [název nebo id …]    # vektory ZABAGED po změně tvaru dna
 ```
+
+- `--merge` sloučí výsledky vybraných nádrží s minulým během a zapíše všechny výstupy včetně
+  `nadrze-tvar.json`. Hodí se po změně, která se týká jen části nádrží.
+- `--jobs N` je počet souběžných procesů (výchozí 4). Velké nádrže (Orlík, Lipno, Slapy) běží
+  kvůli paměti nejvýš dvě najednou.
 
 **Výstupy**
 - `data/batch/vysledky.json`: všechny pokusy u každé nádrže.
@@ -31,22 +38,67 @@ ploše hladiny:
 
 Platí výklad s nejmenším porušením této podmínky.
 
-**Nespolehlivé body.** Bod, který podmínku poruší i v nejlepším výkladu, se označí jako nespolehlivý a nepoužije se ke kalibraci ani k hodnocení. Opakovaně se přitom vyřazuje bod v rozporu s oběma sousedy, jinak nižší bod. Příklady:
+**Nespolehlivé body.** Ke kalibraci a hodnocení se použije největší skupina objemů, které si
+navzájem neodporují; ze stejně velkých ta s vyššími kótami, protože stálé nadržení se v A05
+plete nejčastěji. Ostatní objemy se označí jako nespolehlivé. Příklady:
 - Bezdrev: 5,63 mil. m³ při 381,7 m a 5,75 mil. m³ při 382,9 m na 400–520 ha.
 - Dehtář: 2,05 mil. m³ na 271 ha.
 
 Plochy musí s hladinou růst; jinak jsou nespolehlivé (Chmelař 0,76 ha při retenci).
 
-**Nádrž snímkovaná při nízké hladině.** U Plumlova je hladina v DMR 7 m pod kótou zásobního prostoru. Kalibruje se na nejvyšší spolehlivý bod do 0,3 m nad hladinou v DMR, tedy na stálé nadržení. Dříve se objem zásobního prostoru „přenesl“ na hladinu v DMR a stálé nadržení vycházelo o 743 % větší.
+**Údaj, který ke své kótě patřit nemůže:**
+- **Objem.** Už vrstva vody mezi hladinou v DMR a kótou A05 by nad vodní plochou měla víc, než
+  A05 udává (Svět, Staňkovský, Bošilecký, Opatovický rybník). Kalibruje se na nižší kótu; když
+  žádná nevyhoví, objem se vztáhne k hladině v DMR.
+- **Kóta stálého nadržení** hluboko pod základem hráze je překlep (Bystřička 272,4 místo
+  372,4 m) a nepoužije se.
+- **Všechny kóty** hluboko pod hladinou v DMR (Velký Tisý 420,6 m při hladině 425,2 m) se
+  posunou na hladinu v DMR.
 
 ## 2. Hladina v DMR (`src/core/waterLevel.js`)
 
-Polygon vodní plochy ZABAGED se v DMR zarovná na medián. Nově se v něm rozlišují dva případy, které jsou oba výše než hladina:
+**Břehová izočára** určí stav nádrže při skenování. DMR se navzorkuje po hranici polygonu
+vodní plochy ZABAGED, bez pásu hráze. Hranice polygonu je vrstevnice hladiny, při níž byla
+plocha zmapována.
+
+Celý postup stojí na výškách s přesností na mm. Voda se od obnaženého dna liší 2. diferencí
+do 1 cm, takže zaokrouhlení na cm hladinu rozbije (docs/02, mezipaměť DMR).
+
+**Která vodní plocha.** Hráz beze jména nádrže musí ležet do 100 m od vodní plochy, která jméno
+nádrže nese; jinak je to jez na jiném toku a osa se odvodí z břehu nádrže (Jordán: dřív se
+počítal jez na Lužnici s hladinou 385,5 m místo 423,6 m). ZABAGED také jednu nádrž někdy dělí
+na víc ploch a hráz pak drží sousední (Žinkovský rybník a Labuť, Bezdrev) – zarovnají se všechny.
+
+**Plná nádrž.** Dolní kvartil izočáry leží nejvýš 0,8 m nad mediánem DMR v polygonu.
+Polygon se zarovná na medián. Rozlišují se v něm dva případy, které jsou oba výše než hladina:
 
 - **Blok jiné hladiny.** Mozaika snímkování z různých dnů (Orlík, Rozkoš). Je vodorovný, výška nezávisí na vzdálenosti od vody, a proto se zarovná.
 - **Obnažené dno vypuštěné nádrže.** Skalka, Plumlov. Stoupá od vody ke břehu (korelace výšky se vzdáleností > 0,5, nárůst > 1 m). Zůstává terénem; zarovnáním by vznikl objem, který v nádrži není.
 
 Obnažené dno se hledá jen u nádrží snímkovaných aspoň 2 m pod kótou zásobního prostoru. U plné nádrže k břehu stoupá jen interpolace DMR přes vodu (Pastviny). Svah u hráze a oblast se semínkem se nikdy nepovažují za dno.
+
+**Snížená nádrž.** Izočára leží víc než 0,8 m nad mediánem. Týká se to 16 ze 141 nádrží.
+
+- **Hladina.** Vodou při skenování jsou rovinné plochy DMR: 2. diference je do 1 cm, protože
+  se laser od vody nevrací a DMR je tam interpolace. Hladina je modus největší vody u hráze.
+- **Zarovnání.** Zarovná se voda, kterou s hlavní vodou spojuje obnažený práh nejvýš 1 m
+  (priority-flood).
+- **Obnažené dno.** Zbytek polygonu je dno změřené laserem. Nezarovná se a nevyhlubuje.
+- **Syntetické dno** se dotváří jen pod vodou při skenování a nejvýš k základu hráze, nebo
+  k úrovni údolí pod hrází, když výška z A05 nesahá ani tam. Nevejde-li se objem, plní se
+  podélný tvar (`a` až 0,3).
+- **Kalibrace na nižší kótu.** Pojme-li změřený terén nad vodou sám víc než objem A05 při
+  referenční kótě (Plumlov), dno se kalibruje na nižší kótu A05.
+
+Dřív se i snížená nádrž zarovnávala na medián polygonu, a ten ležel na obnaženém dně.
+
+| nádrž | voda při skenování | medián polygonu | břeh |
+|---|---|---|---|
+| Hostivař | 242,4 m | 243,6 m | 246,6 m |
+| Janov (při skenování prázdný) | dno u výpusti 455,0 m | 477,9 m | – |
+
+Hostivař tak měl vodu zvednutou o 1,2 m, metr změřeného dna srovnaný a na hranici zarovnání
+schod. Janov se zarovnal na 477,9 m místo dna u výpusti.
 
 ## 3. Tvar dna (`src/core/bathymetry.js`)
 
@@ -61,7 +113,7 @@ Hloubka se počítá jako `d = Dd · t^a · s^b`. Podélná souřadnice `t` mě�
 - Bez toho u Orlíku 184 mil. m³ pod kótou stálého nadržení leželo v uzavřených prohlubních, které se zaplavily až při vyšší hladině.
 - Dno nejhlubší v ose a bez prohlubní je i podmínka zadání: tok je skutečné dno.
 
-**Kalibrace (`fitBathymetry`, `fitBathymetry2`, `fitBathymetry3`).** Objem při referenční kótě se vždy splní přesně parametrem `b`. Spolehlivý bod A05 pod referenční kótou určí další parametry:
+**Kalibrace (`fitBathymetry`, `fitBathymetry2`, `fitBathymetry3`).** Objem při referenční kótě se splní parametrem `b`. Zátopa nad hotovým dnem se pak přepočte, a když se objem liší o víc než 1 %, kalibrace se nejvýš třikrát zopakuje s opraveným cílem. Výsledek je u 140 ze 141 nádrží do 1 % (kap. 7). Spolehlivý bod A05 pod referenční kótou určí další parametry:
 
 | podmínka | volný parametr |
 |---|---|
@@ -69,7 +121,7 @@ Hloubka se počítá jako `d = Dd · t^a · s^b`. Podélná souřadnice `t` mě�
 | plocha při nižší kótě | `a` nebo `Dd` (0,3–1 ×) |
 | objem i plocha | `a` z objemu, `Dd` z plochy (vnořené hledání) |
 
-Hloubka u hráze nikdy nepřesáhne výšku hráze. Dno tak nemůže být níž než základová spára.
+Volné parametry hloubky u hráze nepřesáhnou výšku hráze. U snížené nádrže to platí vždy: dno nemůže být níž než základová spára nebo údolí pod hrází (platí nižší z nich), a když se objem nevejde, plní se podélný tvar. U plné nádrže se hloubka při nedostatku objemu zvětší (nejvýš 4×) a model na to upozorní.
 
 ## 4. Postup u každé nádrže
 
@@ -89,12 +141,18 @@ Rozbor nádrží, které po prvním běhu nevycházely, vedl k obecným úpravá
 | problém | ukázka | úprava |
 |---|---|---|
 | objemy A05 v jiném významu | Hostivař, Brno, rybníky Pohořelice | výklad prostorů podle fyzikální kontroly (bod 1) |
-| nádrž snímkovaná při nízké hladině | Plumlov, Skalka | kalibrace na bod pod hladinou v DMR, obnažené dno zůstává terénem |
+| nádrž snímkovaná za snížené hladiny | Hostivař, Šance, Křímov, Janov, Plumlov, Skalka | břehová izočára, hladina z rovinné vody, obnažené dno je terén a nevyhlubuje se (bod 2) |
 | uzavřené prohlubně v syntetickém dně | Orlík (184 mil. m³ mimo čáru objemů) | odvodnitelný příčný tvar (`drainShape`) |
 | tok mimo střed vodní plochy | Orlík, Seč | dno podle osy toku ZABAGED |
 | výška hráze od základové spáry | Seč, Nechranice | hloubka u hráze z objemu stálého nadržení (0,55–1 ×) |
 | koruna z DMR pod kótou A05 (osa přes přeliv, pilířová hráz) | Sedlice, Fláje, Křímov | koruna aspoň 0,5 m nad nejvyšší kótou A05 |
-| hrazený přeliv (stavidla v DMR nejsou) | Újezd | odtok do 300 m od hráze pod kótou A05 se uzavře a zátopa přepočte |
+| hrazený přeliv (stavidla v DMR nejsou) | Újezd, Žlutice, Seč | odtok do 300 m od hráze pod kótou A05 se uzavře v sedle, přes které voda teče, a zátopa se přepočte |
+| nejbližší hráz v ZABAGED patří jinému toku | Jordán | hráz beze jména musí ležet u vodní plochy se jménem nádrže |
+| ZABAGED dělí nádrž na víc vodních ploch | Žinkovský, Bezdrev | hráz se hledá i na dotýkající se ploše, zarovnají se všechny |
+| vodní plocha je v DMR rovina a celá přibude v jednom centimetru | všechny | čára H–A–V má u skoku plochy uzly po 1 cm (docs/01, kap. 4.1) |
+| dno snížené nádrže pod úrovní údolí | Hracholusky | hloubka u hráze nejvýš k základu nebo k údolí pod hrází |
+| výšky zaokrouhlené na cm | Rozkoš | mezipaměť i stažený DMR s přesností na mm |
+| hrubé buňky dna na strmém břehu | Orlík | hranicí dna a břehu je polygon ZABAGED (docs/01, kap. 4.4) |
 | nejhlubší místo daleko od hráze | Slapy | semínko i mimo výchozí oblast, ne na ose hráze |
 | svah k hrázi chybně jako obnažené dno | Žermanice, Vír I | obnažené dno jen při poklesu ≥ 2 m pod kótu zásobního prostoru, ne v oblasti semínka |
 | lomy a uzavřené prohlubně u nádrže | lomy v Praze | zátopa je zaplaví, přeliv jen při odtoku na okraj dat (`priorityFlood`) |
@@ -103,22 +161,22 @@ Rozbor nádrží, které po prvním běhu nevycházely, vedl k obecným úpravá
 
 | stav | počet | význam |
 |---|---|---|
-| `ok` | 68 | výchozí model: všechny spolehlivé objemy a plochy A05 do 10 % |
-| `opraveno` | 54 | vyhověla varianta dna, parametry uloženy v `nadrze-tvar.json` |
-| `problem` | 19 | ani nejlepší varianta nesplní všechny body |
+| `ok` | 69 | výchozí model: všechny spolehlivé objemy a plochy A05 do 10 % |
+| `opraveno` | 50 | vyhověla varianta dna, parametry uloženy v `nadrze-tvar.json` |
+| `problem` | 22 | ani nejlepší varianta nesplní všechny body |
 
-Nádrže s poznámkou o rozporu v A05: 72.
+Nádrže s poznámkou o rozporu v A05: 76.
 
 **Opravené nádrže podle varianty**
 
 | varianta | počet |
 |---|---|
-| `river+a` | 21 |
-| `river` | 15 |
+| `river+a` | 19 |
+| `river` | 14 |
 | `river+Dd` | 7 |
 | `shore+a` | 5 |
-| `river+a+DdA` | 3 |
 | `river+aA` | 2 |
+| `river+a+DdA` | 2 |
 | `river+DdA` | 1 |
 
 **Výklad A05**
@@ -129,24 +187,61 @@ Nádrže s poznámkou o rozporu v A05: 72.
 | `cum` | 18 |
 | `celk=zas` | 15 |
 
-Dno podle osy toku pomohlo ve 49 z 54 oprav. Předpoklad, že původní koryto je nejhlubší místo nádrže, se tedy potvrdil jako obecně lepší výchozí volba než střed vodní plochy.
+Dno podle osy toku pomohlo ve 45 z 50 oprav. Předpoklad, že původní koryto je nejhlubší místo nádrže, se tedy potvrdil jako obecně lepší výchozí volba než střed vodní plochy.
 
-### Zbývající anomálie (19)
+### Zbývající anomálie (22)
 
-**a) Plocha nad hladinou v DMR (8 nádrží).**
-- Nádrže: Žinkovský, Bezdrev, Spolský, Velký Žár, Staňkovský rybník, Mšeno, Luhačovice, Labská.
-- Plochu tu určuje terén DMR (u rybníků i obvodové hráze na hranici polygonu ZABAGED), ne tvar dna.
-- Plochy A05 neodpovídá žádná hladina do ±1 m od kóty.
-- U rybníků je plocha A05 o 17–46 % větší než vodní plocha ZABAGED (Žinkovský 61 proti 33 ha). A05 nejspíš zahrnuje litorál nebo zátopu při max. hladině mimo obvodové hráze.
-- Řešení není v modelu dna. Potřebovali bychom polygon zátopy při max. hladině (manipulační řád) nebo přijmout, že plocha A05 není s DMR srovnatelná.
+Objem při kalibrační kótě sedí u všech, odchylky jsou v ploše nebo v objemu při jiné kótě.
+Pro simulaci protržení, kde rozhoduje objem nad dnem průlomu, jsou nádrže použitelné.
 
-**b) Plocha nebo objem pod hladinou v DMR (11 nádrží).**
-- Nádrže: Staviště, Hamry, Stanovice, Máchovo jezero, Pěněnský, Pařížov, Slezská Harta, Jaroslavický dolní, Břehyňský, Nové Mlýny – dolní, Fryšták.
-- Volné parametry dna (a, b, Dd) nedokáží v mezích (Dd ≤ výška hráze) zároveň splnit objem i plochu při kótě stálého nadržení. Odchylka plochy je 13–29 %, objemy sedí.
-- U 9 z nich je v A05 zjištěný rozpor. Např. Fryšták: stálé nadržení 0,87 mil. m³ a 0,90 mil. m³ při kótě o 2,6 m výš nejde dohromady s plochou 30–60 ha.
-- Spolehlivé zlepšení dá jen naměřená batymetrie (sonarové zaměření Povodí). Data k uložení s nádrží: H–A–V křivka z manipulačního řádu, kterou by model použil místo syntetického dna.
+**a) Plocha u hladiny v DMR a nad ní (8 nádrží).** Vrané, Bezdrev, Velký Žár, Mšeno, Luhačovice,
+Labská, Břehyňský, Jaroslavický dolní.
+- Plochu tu určuje vodní plocha ZABAGED a terén DMR, ne tvar dna. Odchylka od A05 je 11–30 %.
+- Údaj A05 často neodpovídá ani vodní ploše ZABAGED: Vrané 263 proti 231 ha, Bezdrev 524
+  proti 366 ha, Mšeno 35 proti 28 ha. A05 nejspíš zahrnuje litorál nebo zátopu při max. hladině.
+- V modelu dna řešení není. Pomohl by polygon zátopy při max. hladině z manipulačního řádu.
 
-U všech 19 nádrží platí:
-- Objem při kalibrační kótě sedí přesně (vynucený).
-- Plocha zásobního prostoru odpovídá DMR.
-- Pro simulaci protržení, kde rozhoduje objem nad dnem, jsou použitelné. Odchylky jsou v rozložení objemu pod hladinou.
+**b) Plocha nebo objem při stálém nadržení (9 nádrží).** Staviště, Hamry, Stanovice, Máchovo
+jezero, Pěněnský, Jordán, Pařížov, Fryšták, Nové Mlýny – dolní.
+- Parametry dna (a, b, Dd) v mezích nesplní zároveň objem i plochu. Plocha je mimo o 15–29 %.
+- Část rozporů je v samotných údajích. Fryšták: stálé nadržení 0,87 mil. m³ a 0,90 mil. m³ při
+  kótě o 2,6 m výš nejde dohromady s plochou 30–60 ha.
+- U Pařížova, Fryštáku, Pěněnského a Nových Mlýnů nesedí i plocha nebo objem nad hladinou v DMR.
+
+**c) Nádrže snížené při skenování (5 nádrží).** Hracholusky, Křímov, Skalka, Slezská Harta, Šance.
+- Terén nad vodou je změřený laserem, pod vodu tedy zbývá jen rozdíl do objemu A05. Dno přitom
+  nesmí pod základ hráze ani pod údolí.
+- Objem stálého nadržení proto nevychází: Hracholusky −27 %, Slezská Harta −24 %, Skalka +24 %,
+  Křímov +56 %. U Šance nesedí plocha (+13 %).
+
+Spolehlivé zlepšení skupin b) a c) dá jen naměřená batymetrie (sonarové zaměření Povodí) nebo čára
+H–A–V z manipulačního řádu, kterou by model použil místo syntetického dna.
+
+**Změna proti minulému běhu** (68 / 54 / 19). Vyřešily se Žinkovský, Spolský a Staňkovský rybník.
+Mezi nevyřešené přibylo šest nádrží, u nichž minulý výsledek vypadal lépe, než byl:
+- Vrané: maximum modelu leželo pod všemi kótami A05, takže se nehodnotilo nic.
+- Jordán: počítal se jez na jiném toku.
+- Skalka, Šance, Křímov: 142, 85 a 7 ha obnaženého dna se zarovnalo na vodu.
+- Hracholusky: dno sahalo pod úroveň údolí.
+
+## 7. Nezávislé ověření hladiny a objemu
+
+`tools/verify-level.mjs` spočte zátopu i objem jinou cestou než aplikace a porovná je. Hladiny jsou
+kóty A05, hladina při skenování, maximum a střed rozsahu: 141 nádrží, 794 hladin, necelá půlminuta.
+
+| kontrola | medián | 95. percentil | nejvýš |
+|---|---|---|---|
+| zátopa prostým šířením po buňkách proti priority-floodu | 0 % | 0 % | 0 % |
+| objem z čáry H–A–V proti přímému součtu hloubek | 0 % | 0 % | 0,11 % |
+| plocha z čáry H–A–V proti přímému součtu | 0,01 % | 0,13 % | 1,36 % |
+| objem při kalibrační kótě proti A05 | 0,001 % | 0,43 % | 1,73 % (Janov) |
+| plocha při hladině v DMR proti vodní ploše ZABAGED | 1,2 % | 9,1 % | 24,4 % |
+
+První tři řádky prověřují výpočet; při neshodě skript skončí s chybou. Poslední dva prověřují
+model dna a hladinu.
+
+Model má plochu o víc než 10 % větší než ZABAGED u sedmi nádrží: Les Království, Březová,
+Chmelař, Žinkovský, Proudnický, Křižanovice, Opatovický. Při téže hladině je pod vodou i koryto
+přítoku, mokřad nebo litorál, které ZABAGED vede mimo polygon nádrže.
+
+Janov je v DMR prázdný a jeho objem se nad základ hráze nevejde ani s nejplnějším tvarem dna.

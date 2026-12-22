@@ -22,7 +22,8 @@ English (CZ/EN switch in the header or `?lang=en`); the documentation in `docs/`
 4. **Protržení hráze:** parametry průlomu (Froehlich 2008), regresní kulminace a 2D model
    šíření vlny (local inertial, LISFLOOD-FP) – animace hloubek, max. hloubky, čas prvního
    zaplavení, výtok z nádrže a pokles hladiny, průběžně sledované zasažené budovy a významné
-   objekty (škola, hasiči, zdravotnictví…) s časem zaplavení a hloubkou, obce.
+   objekty (škola, hasiči, zdravotnictví…) s časem zaplavení a hloubkou, obce. U existující
+   hráze se průlom prořízne celým tělesem, jak ho zachytil DMR.
 5. **Ohrožení a nejistota:** mapy max. rychlosti, kulminace, doby zaplavení a tříd ohrožení
    H1–H6 (AIDR 7-3), šipky rychlosti proudění, průběh hloubky a rychlosti v připnutém bodě,
    přerušené silnice a železnice s časem, pásmo nejistoty ze dvou mezních scénářů průlomu
@@ -52,6 +53,7 @@ bash tools/download_data.sh
 pip install -r requirements.txt
 python tools/prepare_data.py nadrze stanice povodi toky daily
 node tools/prepare-nadrze.mjs   # ZABAGED hráze a vodní plochy existujících nádrží
+node tools/prepare-nadrze.mjs --doplnit   # rozšíření o toky a oblasti, které výpočet opravdu potřebuje
 ```
 
 ## Nasazení jako statický web
@@ -76,6 +78,7 @@ node tools/analyze.mjs --obec "Nové Heřminovy" --tok Opava --vyska 25 --pulka 
 npm run validate   # srovnání s oficiálními parametry existujících nádrží
 node tools/existing-dams.mjs Pastviny Seč   # syntetické dno existujících nádrží vs. DIBAVOD
 node tools/batch-reservoirs.mjs             # dávkové zpracování všech nádrží → public/data/nadrze-tvar.json
+node tools/verify-level.mjs                 # nezávislé ověření hladiny a objemu všech nádrží
 ```
 
 ## Upozornění

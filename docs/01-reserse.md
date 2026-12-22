@@ -111,10 +111,13 @@ což je nejnižší hladina, při které je buňka spojena se semínkem (minimax
 vydává buňky v neklesajícím pořadí L, jediný průchod O(N log N) dá:
 
 - zátopu pro **libovolnou** hladinu: `{c : L(c) ≤ h}` – posuvník hladiny v UI je okamžitý;
-- **celou čáru H–A–V** prefixovými součty: `A(h) = n(h)·a`, `V(h) = (n(h)·h − Σz)·a`;
+- **celou čáru H–A–V** prefixovými součty: `A(h) = n(h)·a`, `V(h) = (n(h)·h − Σz)·a`.
+  Uzly jsou po 0,25 m; kde plocha v kroku vzroste o víc než 1 %, krok se půlí až na 1 cm.
+  Vodní plocha existující nádrže je totiž v DMR rovina a celá přibude v jediném centimetru –
+  přímka mezi uzly po 0,25 m by plochu i objem kolem hladiny zkreslila;
 - **přelivnou úroveň**: první L, při které fronta dosáhne terénu níže než pata hráze
-  (obtékání hráze, nezavázaný konec, sedlo do sousedního údolí) → maximální využitelná hladina
-  a místo přelivu;
+  (obtékání hráze, nezavázaný konec, sedlo do sousedního údolí) → maximální využitelná hladina,
+  místo přelivu a zpětným průchodem cesty vody i sedlo, přes které voda odtéká;
 - **dotyk okraje výpočetní oblasti** → oblast se automaticky zvětší (načtou se další dlaždice).
 
 Strana nádrže se určí automaticky: na straně pod hrází voda „uteče“ pod úroveň paty téměř
@@ -134,6 +137,17 @@ ovladatelného retenčního prostoru, DMR 4G 5 m):
 U Žlutic, Lučiny a Římova validace selhala na tom, že DMR obsahuje bezpečnostní přeliv
 (voda nad jeho přelivnou hranou fyzikálně odtéká), případně ZABAGED vrátil jinou linii než hráz.
 Analytický test (údolí `z = z0 + 0.01·y + 0.1·|x|`, `A = 1000 d²`, `V = 1000 d³/3`) vychází s chybou < 3 %.
+
+**Nezávislé ověření** na všech 141 existujících nádržích (`tools/verify-level.mjs`, docs/06, kap. 7),
+hladiny: kóty A05, hladina při skenování, maximum a střed rozsahu:
+
+| kontrola | výsledek |
+|---|---|
+| zátopa prostým šířením po buňkách ze semínka proti priority-floodu | plocha i objem shodné (0,000 %) |
+| objem z čáry H–A–V proti přímému součtu hloubek přes buňky | medián 0 %, nejvýš 0,11 % |
+| plocha z čáry (mezi uzly interpolovaná) proti přímému součtu | medián 0,01 %, nejvýš 1,4 % |
+| čára roste s hladinou | 141 ze 141 |
+| okraj na mřížce 2 m (kap. 4.4) proti síti 5 m, 9 nádrží | objem do 1 %, plocha většinou do 0,7 % |
 
 **Alternativy, které nebyly zvoleny:**
 - prosté prahování `z < h` + souvislá komponenta (flood fill) – nutno opakovat pro každou hladinu;
@@ -182,6 +196,32 @@ přímo jako voda nad terénem, hráz je vypálena do DMR a průlom snižuje kor
 (20 m) běží 2 h simulace v JS za ~10 s. Benchmarky pro další ověření: UK Environment Agency
 (Néelz & Pender 2013, test 5 „valley flooding“ a test 4), Malpasset 1959 (projekt CADAM).
 
+**Průlom existující hrází** (`src/core/damBreak.js`). U nakreslené hráze je v DMR jen osa
+zvednutá na korunu, u existující hráze celé těleso (koruna, návodní a vzdušní líc). Snížení
+samotné osy proto odtok neotevřelo: voda narazila na líc vedle ní.
+- `damBodyCut` prořízne lichoběžník průlomu celým příčným řezem tělesa. Od osy vede po
+  normálách paprsky a buňky nad profilem průlomu sníží na jeho kótu.
+- Paprsek končí, když terén klesne pod profil průlomu, ve vzdálenosti 10 m + 3 × (koruna − dno
+  průlomu), nebo na patě vzdušního líce (sklon terénu pod 12 %). Přírodní terén pod hrází se
+  neprohlubuje.
+- Původní údolí pod hrází neznáme: dno průlomu stoupá od paty lineárně ke koruně na koncích osy.
+- `wetShoreFringe` hned na začátku zaplaví buňky břehu, které jsou na hrubé síti pod hladinou.
+  Jinak do nich voda natekla v první minutě a výtok z nádrže ukázal falešnou kulminaci.
+
+Srovnání při hladině zásobního prostoru (`Qp` = kulminace, hladina na začátku → na konci):
+
+| nádrž | síť, doba | průlom jen v ose | průlom celým tělesem | vzorce `Qp` |
+|---|---|---|---|---|
+| Hostivař (zemní, 13 m) | 20 m, 4 h | 914 m³/s v 1. min (falešná, pak do 11 m³/s); 248,60 → 248,44 | 920 m³/s ve 39. min; → 238,86 | 997–2 023 |
+| Žlutice (zemní, 27 m) | 20 m, 4 h | 1 556 m³/s ve 28. min; 507,10 → 502,11 | 3 834 m³/s ve 43. min; → 493,07 | 3 440–6 598 |
+| Klíčava (betonová, 37 m) | 20 m, 4 h | 4 703 m³/s ve 2. min; 293,70 → 276,07 | 14 125 m³/s ve 2. min; → 270,83 | 3 489–12 788 |
+| Orlík (betonová, 81,5 m) | 40 m, 2 h | 63 618 m³/s v 1. min; 351,20 → 341,94 | 93 572 m³/s ve 2. min; → 337,40 | 29 563–103 732 |
+
+Vzorce: Froehlich 1995, MacDonald & L.-M. 1984, USBR 1988, Webby 1996. Klíčava je nad jejich
+rozsahem, protože betonová hráz mizí okamžitě v celé šířce; takový průlom má asi třikrát vyšší
+kulminaci i v úplných rovnicích mělké vody (docs/05, kap. 1). Hodnoty v docs/05 vycházejí ze
+staršího tvaru dna, proto se u Žlutic a Klíčavy mírně liší.
+
 ### 4.4 Okraj zátopy: vrstevnice vs. DMR
 
 **ZABAGED® Výškopis – Vrstevnice** (ČÚZK): 3D vrstevnice v základním intervalu 1 m (v rovinatém
@@ -199,10 +239,22 @@ Lepší je postup, který vrstevnici „spočítá“ přímo pro libovolnou hla
 3. jemné buňky pod hladinou se zatopí, pokud jejich hrubá buňka je zatopená nebo s ní
    sousedí a jsou s jádrem nádrže spojené (flood-fill) – nezatopí se jiné prohlubně;
 4. **břehová čára** = izočára hloubky 0 metodou marching squares s lineární interpolací
-   mezi středy buněk (subpixelová přesnost, uzavřené lomené čáry).
+   mezi středy buněk (subpixelová přesnost, uzavřené lomené čáry). Nakreslená hráz v DMR není,
+   voda i čára proto končí přesně na její ose.
 Zpřesnění se počítá jen pro zobrazení a sondu (H–A–V zůstává z 5 m mřížky); rozdíl plochy
 je obvykle do 1 % (Opava 25 m: +0,5 %, Pastviny: −0,1 % proti 5 m, A05 72 ha / model 72,6 ha).
 Vrstevnice ZABAGED jsou v aplikaci jako překryvná WMS vrstva pro vizuální kontrolu.
+
+**Existující nádrž** (`fineBed`). Jemný DMR má na vodě jen interpolovanou hladinu, dno zná jen
+síť zátopy. Hranicí mezi dnem a změřeným břehem je polygon vodní plochy ZABAGED: uvnitř se
+dno interpoluje jen ze sousedních buněk dna, vně platí jemný DMR. Dřív rozhodovala hrubá buňka
+a na strmém břehu (Orlík, síť 20 m) měla čára zuby kolem 10 m.
+
+**Tatáž čára ve 3D.** Klidná hladina je vodorovná síť oříznutá břehovou čárou (`waterMesh`)
+a terén se v pásu podél ní zjemní na mřížku, z níž čára vznikla (`shoreBand`), takže ho voda
+protíná v téže vrstevnici jako v mapě. Vlna se kreslí na vrcholech terénu (`waveSurface`):
+hladina pokračuje vodorovně kousek do břehu pod terén a okraj vznikne jejich průnikem; k souši
+níž než voda (čelo vlny) klesá na terén.
 
 ### 4.5 Existující nádrže: objem vody a dno pro simulaci protržení
 
@@ -228,8 +280,12 @@ a dno chybí. Bez dna by 2D model pracoval jen s vodou nad touto hladinou.
    jehož hladina v DMR leží v rozsahu kót nádrže – vylučuje řeku pod hrází);
 2. polygon hladiny se v DMR zarovná **přesně** na medián hladiny `zs` – nahoru i dolů
    (`src/core/waterLevel.js`, viz „Rovinnost hladiny“ níže); pás ±15 m kolem osy hráze
-   a část polygonu za hrází se nemění;
-3. zátopa nad DMR do `zs + 2 m` → maska vodní plochy (jen souvislá část s hrází);
+   a část polygonu za hrází se nemění. U nádrže snímkované **za snížené hladiny** (břehová
+   izočára polygonu leží v DMR výrazně nad mediánem) je hladinou rovinná voda při skenování
+   a obnažené dno mezi ní a břehem zůstane změřeným terénem (viz „Nádrž snímkovaná za
+   snížené hladiny“ níže);
+3. zátopa nad DMR do `zs + 2 m` → maska vodní plochy (jen souvislá část s hrází, bez
+   ponechaného obnaženého dna – to je změřený terén a nevyhlubuje se);
 4. hloubka `d = Dd·(1 − ℓ/ℓmax)^a·min(1, δ/W(ℓ))^b`, kde ℓ je geodetická vzdálenost od hráze
    uvnitř vodní plochy, δ vzdálenost od břehu, W(ℓ) polovina šířky v daném příčném pásu,
    `Dd = zs − (koruna − výška hráze)`, `a = 1` (dno údolí klesá k hrázi lineárně);
@@ -237,34 +293,35 @@ a dno chybí. Bez dna by 2D model pracoval jen s vodou nad touto hladinou.
    prostoru odpovídal A05 (stálé nadržení + zásobní prostor); když to nejde, upraví se `Dd`;
 6. dno se do DMR vloží jako „záplata“ (`DemProvider.patches`) – použije ji zátopa i 2D model;
    hladinu omezuje přeliv zjištěný v DMR (bezpečnostní přeliv); pod tělesem hráze se pro
-   průlom předpokládá údolí ve tvaru V od dna u paty ke koruně v místech zavázání.
+   průlom předpokládá údolí ve tvaru V od dna u paty ke koruně v místech zavázání;
+7. objem nad vyhloubeným terénem se přepočte zátopou a nejvýš třemi kroky dorovná na údaj A05
+   (odchylka je u 140 ze 141 nádrží do 1 %, u prázdného Janova 1,7 %).
 
 Podobné principy (hloubka z tvaru plochy a vzdálenosti od břehu) používají Hollister et al.
 (2011) a GLOBathy; novinkou je kalibrace na oficiální objem a podélný sklon k hrázi.
 
-**Ověření** (`node tools/existing-dams.mjs`): kalibruje se jen objem při kótě zásobního
-prostoru; plocha při téže kótě a objem při kótě ovladatelného retenčního prostoru
-(celkový objem A05) jsou nezávislé kontroly.
+**Ověření** (finální dávka, docs/06; jednotlivě `node tools/existing-dams.mjs`): kalibruje se jen
+objem při kótě zásobního prostoru; plocha při téže kótě a objem při kótě ovladatelného retenčního
+prostoru (celkový objem A05) jsou nezávislé kontroly.
 
 | nádrž | typ hráze | plocha model / A05 | V(kóta ovl.) model / A05 |
 |---|---|---|---|
-| Hracholusky | zemní | 386,1 / 392 ha (−1,5 %) | 41,87 / 41,92 mil. m³ (−0,1 %) |
-| Pastviny | zděná tížná | 72,6 / 72 ha (+0,9 %) | 8,73 / 8,77 (−0,5 %) |
-| Les Království | zděná tížná | 39,5 / 41,6 ha (−5,1 %) | 7,79 / 7,98 (−2,3 %) |
-| Hamry | zemní | 40,3 / 42,3 ha (−4,7 %) | 2,50 / 2,50 (+0,1 %) |
-| Seč | zděná tížná | 164,4 / 166,8 ha (−1,4 %) | – (přeliv v DMR pod kótou) |
-| Tatrovice | zemní | 22,7 / 22,8 ha (−0,4 %) | 1,56 / 1,56 (−0,4 %) |
-| Husinec | zděná tížná | 37,1 / 38,6 ha (−3,7 %) | – |
-| Morávka | zemní | 51,9 / 54,1 ha (−4,0 %) | 10,70 / 10,65 (+0,5 %) |
-| Bedřichov | zděná tížná | 37,1 / 37,4 ha (−0,7 %) | 1,98 / 1,98 (−0,1 %) |
-| Souš | zemní | 64,9 / 68,0 ha (−4,6 %) | 6,36 / 6,35 (+0,2 %) |
-| Mšeno | zděná tížná | 27,5 / 34,8 ha (**−21 %**) | – |
-
-| Orlík | betonová tížná | 2453,6 / 2468,2 ha (−0,6 %) | 715,2 / 716,5 (−0,2 %) |
-| Slapy | betonová tížná | 1310,2 / 1162,6 ha (+12,7 %; polygon ZABAGED 1303 ha) | – |
-| Rozkoš | zemní | 861,1 / 893 ha (−3,6 %) | – |
-| Lipno I | zemní | 4721,2 / 4774,7 ha (−1,1 %) | – |
-| Lipno II | zemní / betonová | 38,8 / 45 ha (−13,9 %) | – |
+| Hracholusky | zemní | 383,8 / 392 ha (−2,1 %) | 41,87 / 41,92 mil. m³ (−0,1 %) |
+| Pastviny | zděná tížná | 72,5 / 72 ha (+0,7 %) | 8,73 / 8,77 (−0,5 %) |
+| Les Království | zděná tížná | 39,4 / 41,6 ha (−5,4 %) | 7,79 / 7,98 (−2,4 %) |
+| Hamry | zemní | 40,3 / 42,3 ha (−4,8 %) | 2,49 / 2,50 (−0,4 %) |
+| Seč | zděná tížná | 161,9 / 166,8 ha (−3,0 %) | 18,99 / 19,00 (−0,1 %) |
+| Tatrovice | zemní | 22,7 / 22,8 ha (−0,4 %) | 1,56 / 1,56 (−0,3 %) |
+| Husinec | zděná tížná | 37,0 / 38,6 ha (−4,1 %) | 5,58 / 5,64 (−1,1 %) |
+| Morávka | zemní | 51,6 / 54,1 ha (−4,7 %) | 10,70 / 10,65 (+0,5 %) |
+| Bedřichov | zděná tížná | 37,0 / 37,4 ha (−1,0 %) | 1,98 / 1,98 (−0,2 %) |
+| Souš | zemní | 63,8 / 68,0 ha (−6,1 %) | 6,36 / 6,35 (+0,1 %) |
+| Mšeno | zděná tížná | 27,6 / 34,8 ha (**−21 %**) | 2,53 / 2,69 (−6,0 %) |
+| Orlík | betonová tížná | 2453,7 / 2468,2 ha (−0,6 %) | 715,2 / 716,5 (−0,2 %) |
+| Slapy | betonová tížná | 1324,4 / 1162,6 ha (+13,9 %; polygon ZABAGED 1303 ha) | – (kalibrační kóta) |
+| Rozkoš | zemní | 860,5 / 893 ha (−3,6 %) | – (přeliv v DMR pod kótou) |
+| Lipno I | zemní | 4721,2 / 4774,7 ha (−1,1 %) | 307,0 / 309,5 (−0,8 %) |
+| Lipno II | zemní / betonová | 38,7 / 45 ha (−13,9 %) | – (kalibrační kóta) |
 
 **Rovinnost hladiny** (`node tools/check-flat.mjs 5 <nádrže>` – percentily DMR v polygonu
 vodní plochy podle vzdálenosti od břehu a podél nádrže). Plochá je hladina jen u části nádrží
@@ -291,6 +348,63 @@ Chyby, které to v modelu způsobilo, a jejich oprava:
 
 Před opravou: Orlík plocha −79 % a dno 296 m pod hladinou, Slapy −99 %, Lipno II hladina
 457 m místo 562 m; ostatní nádrže beze změny (rozdíly do 1,5 p. b.).
+
+**Nádrž snímkovaná za snížené hladiny.** Část nádrží byla při leteckém laserovém skenování
+snížená nebo vypuštěná (opravy, odbahnění). Polygon ZABAGED pak vymezuje vodu při běžné
+hladině, ale v DMR je uvnitř něj kus obnaženého dna. Medián DMR v polygonu potom není
+hladinou. Příklad Hostivař (kóta stálého nadržení 246,6 m):
+
+| veličina | výška |
+|---|---|
+| voda v DMR (rovná, 9,7 ha u hráze) | 242,40 m |
+| medián DMR v polygonu | 243,58 m |
+| DMR na hranici polygonu (medián) | 246,6 m |
+
+Zarovnání na medián proto zvedlo skutečnou vodu o 1,2 m a zarovnalo asi metr změřeného
+dna. Na hranici zarovnání vznikl schod (zs + 1 m). Maska `zs + 2 m` navíc vyhloubila
+i obnažené dno, které zůstalo terénem. Hlášení „hladina není plochá“ měla v dávce 51 ze
+141 nádrží.
+
+Oprava (`src/core/waterLevel.js`):
+
+- **Břehová izočára.** DMR se navzorkuje po hranici polygonu ZABAGED, bez pásu hráze. To je
+  hladina, při níž byla plocha zmapována. Nádrž je snížená, když 25% kvantil izočáry leží
+  víc než 0,8 m nad mediánem DMR uvnitř polygonu.
+  - Plné nádrže: −0,1 až +0,5 m (Pastviny, Nechranice, Slapy, Lipno).
+  - Snížené nádrže:
+
+    | nádrž | rozdíl |
+    |---|---|
+    | Brno | 1,0 m |
+    | Morávka | 1,5 m |
+    | Hostivař | 2,7 m |
+    | Rozkoš | 3,2 m |
+    | Šance | 7,3 m |
+    | Křímov | 10,5 m |
+    | Janov | 13,4 m |
+
+- **Voda = rovinné plochy DMR.** Od vodní hladiny se laser nevrací, DMR je tam rovinná
+  interpolace (TIN). Míra rovinnosti je `max |z[i−d] + z[i+d] − 2 z[i]|` ve čtyřech směrech.
+  - Voda má medián 1–4 mm, obnažené dno 0,1–0,2 m. Práh je 1 cm.
+  - Výšky se proto nesmějí zaokrouhlit na cm: 2. diference tím změní až o 2 cm. Mezipaměť
+    prohlížeče ukládá mm (dřív cm – Rozkoš měla po načtení z ní hladinu 278,27 místo 276,40 m).
+  - Šikmé interpolované plochy mezi bloky různé hladiny jsou rovinné, a proto jsou také
+    vodou.
+  - Hladina je nejčastější výška (modus) největší vodní plochy u hráze.
+  - Bez rovinné vody (Janov) byla nádrž prázdná a hladinou je tok u hráze.
+- **Souvislost** (priority-flood po polygonu). Zarovná se voda, kterou s hlavní vodou spojuje
+  obnažený práh nejvýš 1 m nad hladinou (Skalka: dvě části vody za prahem 0,34 m).
+  Ostatní buňky polygonu jsou obnažené dno, které se nezarovná ani nevyhlubuje.
+- **Syntetické dno** se u snížené nádrže dotváří jen pod vodou při skenování a nejvýš
+  k základu hráze (výška hráze v A05 se měří od základové spáry), nebo k úrovni údolí pod
+  hrází, když výška z A05 nesahá ani tam (Hracholusky o 5 m). Nevejde-li se objem, plní se
+  podélný tvar (`a < 1`).
+  - Pojme-li změřený terén nad vodou sám víc než objem A05 při kótě (Plumlov: 3,22 proti
+    3,08 mil. m³ při 274 m), kalibruje se dno na nižší kótu A05.
+- **Hladina vyhloubeného dna** se už nepočítá znovu z mediánu masky. Ten se u rozdělených
+  vodních ploch lišil od zarovnané vody, takže mezi vodou a dnem vznikal schod:
+  - Káňov: o 1,6 m;
+  - Vrkoč: o 3,1 m; objem při kótě zásobního prostoru se tím zlepšil z +154 % na 0 %.
 
 Celkový objem tedy sedí; **rozložení vody v nádrži (a tím tvar hydrogramu v první fázi) je
 odhad** – kde je k dispozici čára objemů z manipulačního řádu nebo batymetrie, je třeba ji

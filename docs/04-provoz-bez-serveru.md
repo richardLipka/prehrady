@@ -43,7 +43,7 @@ GitHub Pages, Netlify, Cloudflare Pages, školní/firemní web, IIS, nebo lokál
 - Build má relativní cesty (`base: './'`), takže funguje v libovolném podadresáři
   (GitHub Pages `/<repo>/`) bez přestavění.
 - HTTPS je nutné pro Cache API (mezipaměť DMR) – hostingy ho mají, `localhost` je výjimka.
-- Limity hostingů: GitHub Pages ≤ 1 GB repozitář, soubory ≤ 100 MB – data (91 MB, největší
+- Limity hostingů: GitHub Pages ≤ 1 GB repozitář, soubory ≤ 100 MB – data (124 MB, největší
   soubor `toky/sit.bin` 6 MB) vyhoví.
 
 ### B) Otevření `index.html` dvojklikem (`file://`)
@@ -53,12 +53,12 @@ GitHub Pages, Netlify, Cloudflare Pages, školní/firemní web, IIS, nebo lokál
 - Cache API a Service Worker vyžadují zabezpečený kontext.
 Obejít by to šlo jen sloučením do jednoho HTML (vite-plugin-singlefile, worker jako blob)
 a načítáním dat přes `<input type="file">` / File System Access API nebo jejich vložením
-(91 MB do HTML je nepraktické). Nedoporučuji.
+(124 MB do HTML je nepraktické). Nedoporučuji.
 
 ### C) Offline aplikace (PWA)
 Nad variantou A lze přidat Service Worker: aplikace se nainstaluje a funguje offline pro
 již navštívená území (DMR dlaždice už se ukládají do Cache API). Data `public/data` by se
-přednačetla (91 MB) nebo ukládala při prvním použití. Online zůstává nutný DMR pro nová území.
+přednačetla (124 MB) nebo ukládala při prvním použití. Online zůstává nutný DMR pro nová území.
 
 ## Co je třeba vyřešit
 
@@ -68,7 +68,7 @@ přednačetla (91 MB) nebo ukládala při prvním použití. Online zůstává n
    - c) malá proxy (Cloudflare Worker / Netlify Function) – už to ale není „bez serveru“;
    - d) veřejné CORS proxy – nespolehlivé, nedoporučuji.
    Dnes se u chybějící stanice tiše vrátí prázdná řada; v UI by mělo být vidět, že data chybí.
-2. **Velikost dat** (91 MB): prohlížeč stahuje jen potřebné dlaždice (toky/povodí po čtvercích),
+2. **Velikost dat** (124 MB): prohlížeč stahuje jen potřebné dlaždice (toky/povodí po čtvercích),
    takže první načtení je malé. Komprese na hostingu (gzip/brotli) JSON zmenší asi 3,5× (soubor průtoků 67 kB → 20 kB gzip).
 3. **SharedArrayBuffer** (návrh P6 v `03-analyza-kodu.md`) vyžaduje hlavičky COOP/COEP;
    GitHub Pages je nastavit neumí (obchází se Service Workerem `coi-serviceworker`). Při
@@ -87,9 +87,9 @@ kromě prohlížeče.
 
 ## Stav po úpravách
 
-- **Mezipaměť DMR** (`src/data/tileCache.js`): komprimovaně ~0,75 MB/dlaždice místo 4,1 MB,
-  strop 300 MB s mazáním nejdéle nepoužitých, stará 1 GB cache smazána, velikost a „vymazat“
-  v patičce panelu. Načtení Pastvin z disku 1,5 s místo 9,2 s ze sítě.
+- **Mezipaměť DMR** (`src/data/tileCache.js`): komprimovaně ~1,3 MB/dlaždice místo 4,1 MB
+  (výšky na mm), strop 300 MB s mazáním nejdéle nepoužitých, stará 1 GB cache smazána, velikost
+  a „vymazat“ v patičce panelu. Načtení Pastvin z disku 1,5 s místo 9,2 s ze sítě.
 - **Odolnost stahování**: DMR i vektorové dotazy ČÚZK opakují celé stažení včetně čtení těla
   odpovědi – při zkoušce na statickém serveru přenos z ČÚZK dvakrát spadl uprostřed
   („Failed to fetch“) a dřív to výpočet ukončilo. DMR má i časový limit 90 s na pokus.
@@ -97,12 +97,11 @@ kromě prohlížeče.
   (19 stanic navíc, řady od 1929–1966) a zapisuje `prutoky/index.json`; stanice bez řady se
   v nabídce označí „(bez denní řady)“ a simulace plnění řekne proč. Proxy jen při vývoji.
 - **Existující nádrže** (`tools/prepare-nadrze.mjs`, `src/data/staticVector.js`): linie hráze
-  (±1,5 km) a vodní plochy ZABAGED v obálce nádrže + 1,5 km, zjednodušené na 1 m.
-  Worker je filtruje lokálně; když výpočet potřebuje obálku mimo pokrytí, dotáže se živě.
-  Ověřeno: Pastviny i Hracholusky shodný výsledek bez jediného živého dotazu; u všech
-  88 nádrží s nalezenou hrází leží dotaz u hráze v pokrytí. 53 ze 141 nádrží (hlavně rybníky)
-  nemá linii hráze ve vrstvě ZABAGED „Přehradní hráz, jez“ – stejně jako dosud se musí osa
-  nakreslit ručně.
+  (±1,5 km) a vodní plochy ZABAGED v obálce nádrže + 1,5 km, u 57 nádrží se dnem podle osy
+  toku i vodní toky, zjednodušené na 1 m (37 MB). Worker je filtruje lokálně; když výpočet
+  potřebuje obálku mimo pokrytí, dotáže se živě. Ověřeno: všech 141 nádrží se spočte bez
+  jediného živého dotazu. 53 ze 141 nádrží (hlavně rybníky) nemá linii hráze ve vrstvě
+  ZABAGED „Přehradní hráz, jez“ – osa se odvodí z břehu vodní plochy a DMR (docs/02).
 - **Vodní toky**: vrstva „Vodní toky DIBAVOD (místní data, od zoomu 10)“ – jen dlaždice ve
   výřezu, drobné toky (nižší Strahlerův řád) až při přiblížení, název toku v popisku.
 - **Build**: relativní `base`, `public/.nojekyll`, `npm run preview`, workflow

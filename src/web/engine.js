@@ -366,7 +366,7 @@ function onReservoir(m) {
   let existing = null;
   if (S.existing) {
     const e = S.existing, o = e.official;
-    level = Math.min(o.kota_zas ?? e.ref.level, r.maxLevel);
+    level = Math.min(e.normalLevel, r.maxLevel);
     set((s) => ({ params: { ...s.params, mode: /beton|zdiv/i.test(e.typ_hraze ?? '') ? 'instant' : 'overtopping' } }));
     existing = {
       nazev: e.nazev, tok: e.tok, typ: e.typ_hraze, vyska: e.vyska_hraze, zs: e.zs, official: o, bed: e.bed, fit: e.fit,
@@ -1758,7 +1758,7 @@ async function applyScenario(sc) {
     const run = S.runId;
     await waitFor(() => S.res || store.get().status.kind === 'error' || S.runId !== run);
     if (!S.res || S.runId !== run) return;
-    if (sc.level != null) setLevel(sc.level);
+    if (sc.level > 0) setLevel(sc.level); // 0 = starší odkaz na rybník bez kóty zásobního prostoru
     if (sc.view?.length === 3) map.setView([sc.view[0], sc.view[1]], sc.view[2]);
     for (const [a, b] of sc.probes ?? []) addProbe(L.latLng(a, b));
     if (sc.simulate) { await new Promise((r) => setTimeout(r, 300)); startBreak(); }

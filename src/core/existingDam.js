@@ -10,7 +10,7 @@ import { atLevel } from './reservoir.js';
 import { samplePolyline, fillPolygon, rasterizePolyline } from './rasterize.js';
 import { Grid } from './grid.js';
 import { flattenWater, shoreLevel } from './waterLevel.js';
-import { a05Reference } from './a05.js';
+import { a05Reference, normalLevel } from './a05.js';
 import { shapeFields, fitBathymetry, fitBathymetry2, fitBathymetry3, riverShape, drainShape } from './bathymetry.js';
 import { pickWaterBody, damFromWaterBody, touchingBodies, MIN_DAM_DROP, sameName, ringArea } from './damFromWater.js';
 import { t as tr, locale } from './i18n.js';
@@ -776,8 +776,9 @@ export async function prepareExistingDam(dem, n, o = {}) {
     bathySource: !!(n.bathy || o.bathy), zs, crest, bed, ref, a05: { hyp: A05.hyp, notes: A05.notes, points: A05.points }, fit: { Dd: fit.Dd, a: fit.a, b: fit.b, note: fit.note, shape: bathy.shape, riverCells, err2: fit.err2 ?? null, diag, DdFactor: Dd ? fit.Dd / Dd : null },
     modelVolumeRef: atRef.volume, modelAreaZas: zas?.area, officialAreaZas: offA, officialAreaSrc: offSrc,
     maskArea: nMask * cellA, lmax: f.lmax * g1.res, warnings, scanSpill: r1.spill, scan,
-    official: {
-      kota_stal: n.kota_stal, kota_zas: n.kota_zas, kota_ovl: n.kota_ovl, obj_stal: n.obj_stal, obj_zas: n.obj_zas, obj_celk: n.obj_celk,
+    normalLevel: normalLevel(n, A05.points, ref),
+    official: { // kóta 0 v A05 = neuvedeno
+      kota_stal: n.kota_stal || null, kota_zas: n.kota_zas || null, kota_ovl: n.kota_ovl || null, obj_stal: n.obj_stal, obj_zas: n.obj_zas, obj_celk: n.obj_celk,
       pl_stal: n.pl_stal, pl_zas: n.pl_zas, pl_ovl: n.pl_ovl, delka_hraze: n.delka_hraze, vyska_hraze: n.vyska_hraze,
     },
     waterPolyArea: polyA, water,

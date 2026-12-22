@@ -122,6 +122,18 @@ export function interpretA05(n, zs = null, polyArea = null) {
 }
 
 /**
+ * Běžná provozní hladina: kóta zásobního prostoru. Rybníky ji v A05 nemají (0 = neuvedeno);
+ * u nich platí stálé nadržení, pokud k němu sedí objem, jinak kóta s referenčním objemem.
+ * @param {object} n záznam A05
+ * @param {{key:string, level:number, volumeOk:boolean}[]} pts body podle výkladu (interpretA05)
+ * @param {{level:number}} ref referenční objem a jeho kóta
+ */
+export function normalLevel(n, pts, ref) {
+  if (pos(n.kota_zas)) return n.kota_zas;
+  return pts.find((p) => p.key === 'stal' && p.volumeOk)?.level ?? ref.level;
+}
+
+/**
  * Referenční objem pro kalibraci dna a případný druhý objem (nižší kóta).
  * @param {object} n záznam A05
  * @param {number} [zs] hladina v DMR a `polyArea` plocha vody při ní: objem, který ke své

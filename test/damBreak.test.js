@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Grid } from '../src/core/grid.js';
 import { computeReservoir } from '../src/core/reservoir.js';
 import { rasterizePolyline } from '../src/core/rasterize.js';
-import { setupDamBreak, stationing, wetShoreFringe } from '../src/core/damBreak.js';
+import { setupDamBreak, settleShore, stationing } from '../src/core/damBreak.js';
 
 // Údolí jako v reservoir.test.js: z = 100 + 0,01·y + 0,1·|x|, tok teče k jihu (−y).
 // U existující hráze je v DMR celé sypané těleso: osa y = 3, koruna 112 m široká 6 m,
@@ -26,8 +26,8 @@ const demOf = (terrain) => ({
 const existingDem = demOf(withBody), designedDem = demOf(valley);
 
 /** Nádrž jako z prepareExistingDam: zátopa od semínka, pata pod tělesem 3 m pod dnem údolí. */
-async function existingReservoir() {
-  const g = await existingDem.getGrid([-400, -100, 400, 1300], 5);
+async function existingReservoir(dem = existingDem) {
+  const g = await dem.getGrid([-400, -100, 400, 1300], 5);
   const r = computeReservoir(g, LINE, { crestLevel: CREST, seedXY: [0, 300], spillBelow: 95 });
   return Object.assign(r, { zFoot: 97, footXY: [0, AXIS_Y], crestLevel: CREST, existing: { typ_hraze: 'zemní' } });
 }
@@ -42,13 +42,48 @@ test('staničení na lomené čáře', () => {
   assert.equal(st.at(-20, 5), 0);
 });
 
-test('okraj nádrže na hrubé síti: zaplaví se nejvýš 2 buňky po hranách, ne nad hladinou', () => {
-  // řádek terénu: voda | 3 buňky břehu pod hladinou | val nad hladinou | prohlubeň
-  const z = Float32Array.from([0, 0, 1, 1, 1, 9, 0]);
-  const g = new Grid({ width: 7, height: 1, xmin: 0, ymax: 1, res: 1, data: z });
-  const h = Float32Array.from([5, 5, 0, 0, 0, 0, 0]);
-  assert.equal(wetShoreFringe(g, h, 5), 2);
-  assert.deepEqual([...h], [5, 5, 4, 4, 0, 0, 0]);
+/** Řádek buněk 1 m: výšky hrubé sítě, jemné sítě a kóty zaplavení; voda s hladinou 5 m v prvních dvou. */
+const shoreRow = (coarse, fine, levels, o = {}) => {
+  const row = (d) => new Grid({ width: d.length, height: 1, xmin: 0, ymax: 1, res: 1, data: Float32Array.from(d) });
+  const grid = row(coarse), h = Float32Array.from(coarse, (_, i) => (i < 2 ? 5 : 0));
+  const n = settleShore(grid, h, { level: 5, crest: 8, reservoir: { grid: row(fine), levels: Float32Array.from(levels) }, ...o });
+  return { ...n, h: [...h], z: [...grid.data] };
+};
+
+test('okraj nádrže na hrubé síti: břeh se zaplaví nejvýš 2 buňky daleko po hranách, ne nad hladinou', () => {
+  // voda | 3 buňky břehu, na jemné síti nad hladinou | val nad hladinou | prohlubeň
+  const s = shoreRow([0, 0, 1, 1, 1, 9, 0], [0, 0, 6, 6, 6, 9, 0], [0, 0, 6, 6, 6, 9, 9]);
+  assert.deepEqual(s, { wet: 2, raised: 0, h: [5, 5, 4, 4, 0, 0, 0], z: [0, 0, 1, 1, 1, 9, 0] });
+});
+
+test('okraj nádrže na hrubé síti: souš za hrází užší než buňka zůstane suchá', () => {
+  // hráz se na hrubé síti ztratila: hned za vodou je louka 3 m pod hladinou, dosažitelná až od 6 m
+  assert.deepEqual(shoreRow([0, 0, 2, 2], [0, 0, 2, 2], [0, 0, 6, 6]), { wet: 0, raised: 1, h: [5, 5, 0, 0], z: [0, 0, 6, 2] });
+  // z hráze zbyla buňka těsně pod hladinou (břeh), louku chrání až další; NaN = kóta neznámá → koruna
+  assert.deepEqual(shoreRow([0, 0, 4, 2, 2], [0, 0, 7, 2, 2], [0, 0, 7, NaN, NaN]), { wet: 1, raised: 1, h: [5, 5, 1, 0, 0], z: [0, 0, 4, 8, 2] });
+  // hráz vyšší než koruna hlavní hráze se zvedne jen na korunu
+  assert.equal(shoreRow([0, 0, 2], [0, 0, 2], [0, 0, 20]).z[2], 8);
+  // i za posledním prstencem břehu
+  assert.deepEqual(shoreRow([0, 0, 4, 4, 1], [0, 0, 6, 6, 1], [0, 0, 6, 6, 7]), { wet: 2, raised: 1, h: [5, 5, 1, 1, 0], z: [0, 0, 4, 4, 7] });
+});
+
+test('existující hráz: přes boční hráz užší než buňka 2D modelu voda neuniká', async () => {
+  // rovná pláň 104 m vedle údolí, od nádrže (110 m) ji dělí jen boční hráz 112 m široká 5 m
+  const terrain = (x, y) => (x > 105 ? 104 : withBody(x, y)), side = (x) => Math.abs(x - 102.5) < 2.5;
+  const dem = demOf((x, y) => (side(x) ? 112 : terrain(x, y)));
+  const g = await dem.getGrid([-400, -100, 400, 1300], 5);
+  const r = Object.assign(computeReservoir(g, LINE, { crestLevel: CREST, seedXY: [0, 300], spillBelow: 95 }),
+    { zFoot: 97, footXY: [0, AXIS_Y], crestLevel: CREST, existing: { typ_hraze: 'zemní' } });
+  // síť 20 m: středy buněk jsou v x = 90 a 110, hráz mezi nimi zmizí
+  const sb = await setupDamBreak(dem, r, { ...opt, res: 20, timeFactor: 1e6 }), s = sb.solver;
+  assert.ok(sb.shore.raised > 0, JSON.stringify(sb.shore));
+  const behind = () => { let v = 0; for (let i = 0; i < s.h.length; i++) if (sb.grid.center(i)[0] > 105) v += s.h[i]; return v; };
+  const v0 = s.totalVolume();
+  assert.equal(behind(), 0);
+  while (s.t < 300) s.step(Math.min(10, 300 - s.t + 1e-6));
+  assert.equal(behind(), 0, 'za boční hrází je sucho');
+  let lake = 0; for (let i = 0; i < s.h.length; i++) if (s.initialWet[i]) lake += s.h[i] * 400;
+  assert.ok(Math.abs(lake / v0 - 1) < 1e-6, `z nádrže nic neuteklo: ${lake / v0}`);
 });
 
 test('existující hráz: průlom prořízne celé těleso, dno údolí za patou zůstane', async () => {

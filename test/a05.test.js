@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { interpretA05, a05Reference, badDeadLevel } from '../src/core/a05.js';
+import { interpretA05, a05Reference, badDeadLevel, normalLevel } from '../src/core/a05.js';
 import { exposedBed, flattenWater } from '../src/core/waterLevel.js';
 
 test('A05: obvyklý výklad (zásobní = přírůstek nad stálým nadržením)', () => {
@@ -50,6 +50,19 @@ test('A05: kóta stálého nadržení hluboko pod základem hráze je překlep (
   assert.equal(badDeadLevel(n), true);
   assert.ok(!interpretA05(n).points.some((p) => p.key === 'stal'));
   assert.equal(badDeadLevel({ ...n, kota_stal: 372.4 }), false);
+});
+
+test('A05: běžná hladina – rybník bez zásobního prostoru má kótu 0, ta neplatí', () => {
+  const level = (n) => { const a = a05Reference(n); return normalLevel(n, a.points, a.ref); };
+  const pond = { kota_zas: 0, obj_zas: 0, pl_zas: 0, obj_ovl: null };
+  // Rožmberk: běžně 426 m n. m., kóta 427,2 je povodňová
+  assert.equal(level({ ...pond, kota_stal: 426, kota_ovl: 427.2, obj_stal: 6.3, obj_celk: 15, pl_stal: 483, pl_ovl: 675, vyska_hraze: 11 }), 426);
+  // Velký Tisý: známá je jen jedna kóta
+  assert.equal(level({ ...pond, kota_stal: 0, kota_ovl: 420.6, obj_stal: 3.1, obj_celk: 3.1, pl_stal: 0, pl_ovl: 317 }), 420.6);
+  // Vlkovický rybník: týž objem při dvou kótách → stálé nadržení je nespolehlivé
+  assert.equal(level({ ...pond, kota_stal: 476.6, kota_ovl: 477.6, obj_stal: 1.08, obj_celk: 1.08, pl_stal: 91, pl_ovl: 91 }), 477.6);
+  // nádrž se zásobním prostorem
+  assert.equal(level({ kota_stal: 230, kota_zas: 248.6, kota_ovl: 250, obj_stal: 0.1, obj_zas: 1.9, obj_celk: 3, pl_stal: 5, pl_zas: 42, pl_ovl: 60 }), 248.6);
 });
 
 test('A05: nádrž snímkovaná při nízké hladině → kalibrace na stálé nadržení (Plumlov)', () => {

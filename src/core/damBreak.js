@@ -122,32 +122,50 @@ export function damBodyCut(grid, { line, axis, profile, crest, wet, crestWidth =
 }
 
 /**
- * Okraj nádrže na hrubé síti 2D modelu: buňky břehu, jejichž střed na jemné síti nádrže
- * leží nad hladinou, ale na hrubé síti jsou pod ní (u existující nádrže hlavně kolem
- * zarovnané hladiny DMR), se zaplaví hned na začátku – nejvýš `rings` buněk od vody,
- * po hranách (přes osu hráze zvednutou na korunu se nedostane). Jinak by do nich voda
- * natekla v první minutě a výtok z nádrže by ukázal falešnou kulminaci (Hostivař:
- * 53 tis. m³, 876 m³/s v 1. minutě).
- * @returns {number} počet zaplavených buněk
+ * Okraj existující nádrže na hrubé síti 2D modelu. Buňky u vody, které jsou na ní pod hladinou,
+ * ale na jemné síti nádrže zůstanou suché, by se zaplavily hned v první minutě a voda by
+ * z nádrže odtékala i bez průlomu. Proto:
+ * - Břeh (střed buňky je na jemné síti nad hladinou; hlavně kolem zarovnané hladiny DMR) má vodu
+ *   od začátku, nejvýš `rings` buněk daleko. Hostivař: 53 tis. m³, jinak falešná kulminace
+ *   876 m³/s v 1. minutě.
+ * - Souš pod hladinou, kterou chrání hráz užší než buňka (boční hráz, hráze kolem rybníka), se
+ *   nezaplaví: buňka hned u vody se zvedne na kótu, při které by ji voda na jemné síti zaplavila,
+ *   nejvýš na korunu. Bezdrev: jinak přes 200 tis. m³ mimo průlom za 5 minut.
+ * Postupuje se po hranách, takže přes osu hráze zvednutou na korunu se voda nedostane.
+ * @param {import('./grid.js').Grid} grid síť 2D modelu; výšky hrází se upraví
+ * @param {Float32Array} h počáteční hloubky; doplní se břeh
+ * @param {object} o
+ * @param {number} o.level hladina v nádrži
+ * @param {number} o.crest kóta koruny
+ * @param {{grid:import('./grid.js').Grid, levels:Float32Array}} o.reservoir jemná síť nádrže
+ *   a kóty, při kterých se buňky zaplaví (NaN = zátopa k nim nedošla)
+ * @param {number} [o.rings]
+ * @returns {{wet:number, raised:number}} počet zaplavených buněk břehu a zvednutých buněk hrází
  */
-export function wetShoreFringe(grid, h, level, rings = 2) {
-  const { width: W, height: H, data: z } = grid;
-  let front = [];
+export function settleShore(grid, h, { level, crest, reservoir, rings = 2 }) {
+  const { width: W, height: H, data: z } = grid, { grid: rg, levels } = reservoir;
+  // kóta hráze, která chrání suchou buňku j; 0 = nechrání ji nic, je to břeh
+  const barrier = (j) => {
+    const k = rg.indexOf(...grid.center(j));
+    if (k < 0 || !(rg.data[k] < level)) return 0;
+    return levels[k] > level ? Math.min(crest, levels[k]) : crest;
+  };
+  let front = [], wet = 0, raised = 0;
   for (let i = 0; i < h.length; i++) if (h[i] > 0) front.push(i);
-  let added = 0;
-  for (let k = 0; k < rings && front.length; k++) {
+  for (let ring = 0; front.length; ring++) {
     const next = [];
     for (const i of front) {
       const c = i % W, r = (i - c) / W;
       for (const j of [c > 0 ? i - 1 : -1, c < W - 1 ? i + 1 : -1, r > 0 ? i - W : -1, r < H - 1 ? i + W : -1]) {
         if (j < 0 || h[j] > 0 || !(z[j] < level - 0.01)) continue;
-        h[j] = level - z[j];
-        next.push(j); added++;
+        const top = barrier(j);
+        if (top) { z[j] = top; raised++; }
+        else if (ring < rings) { h[j] = level - z[j]; next.push(j); wet++; }
       }
     }
     front = next;
   }
-  return added;
+  return { wet, raised };
 }
 
 /**
@@ -210,7 +228,7 @@ export async function setupDamBreak(dem, reservoir, o) {
     cells.forEach((c, k) => { zTerrain[k] = Math.min(zTerrain[k], zValley(sCell[k])); });
   }
   for (const c of cells) { z[c] = Math.max(z[c], crest); h[c] = 0; }
-  if (existing) wetShoreFringe(grid, h, level);
+  const shore = existing ? settleShore(grid, h, { level, crest, reservoir }) : null;
 
   // parametry průlomu
   const Vw = atLevel(reservoir.curve, level).volume;
@@ -252,6 +270,7 @@ export async function setupDamBreak(dem, reservoir, o) {
   return {
     solver, grid, breach, Vw, hb,
     body: body && { cells: body.cells.length, reach: body.reach },
+    shore,
     peakEstimates: peakOutflowEstimates(Vw, hb),
     initialVolume: solver.totalVolume(),
   };

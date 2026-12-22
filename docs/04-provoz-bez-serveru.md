@@ -1,5 +1,8 @@
 # Provoz jen v prohlížeči, bez Node.js serveru (20. 12. 2026)
 
+**Stav 22. 12. 2026:** zvolena varianta A, aplikace běží na GitHub Pages:
+<https://richardlipka.github.io/prehrady/>. Každý push do `main` ji po úspěšných testech znovu zveřejní.
+
 Otázka: lze aplikaci provozovat bez `npm run dev` (Node.js / Vite)? Nejdřív rozbor, poté
 provedené úpravy (oddíl *Stav po úpravách* na konci).
 

@@ -1,11 +1,15 @@
 # Přehrady ČR – zátopa, plnění a protržení hráze
 
-Webová aplikace (React + Leaflet, vše běží v prohlížeči) pro vizualizaci hypotetických přehrad v České
-republice z otevřených dat. Rozhraní je **česky i anglicky** (přepínač CZ/EN v záhlaví, nebo `?lang=en`
+**Aplikace běží na <https://richardlipka.github.io/prehrady/>** – nic se neinstaluje.
+
+Webová aplikace (React + Leaflet + three.js, vše běží v prohlížeči) pro vizualizaci hypotetických
+i existujících přehrad v České republice z otevřených dat. Rozhraní je **česky i anglicky** (přepínač CZ/EN v záhlaví, nebo `?lang=en`
 v adrese); dokumentace v `docs/` je česky.
 
 *Czech Dams – a browser application for flooding, filling and failure of hypothetical and existing dams
-in the Czech Republic, built on open data (ČÚZK, ČHMÚ, DIBAVOD). The interface is available in Czech and
+in the Czech Republic, built on open data (ČÚZK, ČHMÚ, DIBAVOD). Draw an embankment, a concrete wall or an
+arch and get the reservoir, the size and mass of the dam, the affected buildings, the filling time and the
+flood wave after a failure, on the map and in 3D. The interface is available in Czech and
 English (CZ/EN switch in the header or `?lang=en`); the documentation in `docs/` is in Czech.*
 
 1. **Nakreslíte osu hráze** do mapy, zvolíte typ (sypaný val, betonová zeď, betonová klenba)
@@ -26,13 +30,16 @@ English (CZ/EN switch in the header or `?lang=en`); the documentation in `docs/`
    šíření vlny (local inertial, LISFLOOD-FP) – animace hloubek, max. hloubky, čas prvního
    zaplavení, výtok z nádrže a pokles hladiny, průběžně sledované zasažené budovy a významné
    objekty (škola, hasiči, zdravotnictví…) s časem zaplavení a hloubkou, obce. U existující
-   hráze se průlom prořízne celým tělesem, jak ho zachytil DMR. Zadaný dosah vlnu nezadrží:
-   voda přes něj i přes státní hranici odtéká dál údolím a aplikace ukáže, kolik a kdy.
+   hráze se průlom prořízne celým tělesem, jak ho zachytil DMR, a ve 3D je vidět, jak se otevírá.
+   Zadaný dosah vlnu nezadrží: voda přes něj i přes státní hranici odtéká dál údolím a aplikace
+   ukáže, kolik a kdy.
 5. **Ohrožení a nejistota:** mapy max. rychlosti, kulminace, doby zaplavení a tříd ohrožení
    H1–H6 (AIDR 7-3), šipky rychlosti proudění, průběh hloubky a rychlosti v připnutém bodě,
    přerušené silnice a železnice s časem, pásmo nejistoty ze dvou mezních scénářů průlomu
    a drsnosti (Wahl 2004).
-6. **Sdílení:** scénář (hráz, parametry, hladina, body, simulace) v odkazu `#n=…`/`#d=…`,
+6. **3D pohled:** skutečný terén s mapou nebo ortofotem, klidná hladina s hladkou břehovou čárou,
+   navržená i existující hráz s průlomem a přehrávání vlny.
+7. **Sdílení:** scénář (hráz, parametry, hladina, body, simulace) v odkazu `#n=…`/`#d=…`,
    uložení a načtení jako JSON.
 
 Podrobnosti: [docs/01-reserse.md](docs/01-reserse.md) (data, algoritmy, literatura, validace),
@@ -65,7 +72,7 @@ node tools/prepare-nadrze.mjs --doplnit   # rozšíření o toky a oblasti, kter
 Aplikace nepotřebuje žádný server – vše počítá prohlížeč. Node.js slouží jen k sestavení:
 
 ```powershell
-npm run build      # → dist/ (statické soubory, ~125 MB včetně dat)
+npm run build      # → dist/ (statické soubory, ~130 MB včetně dat)
 npm run preview    # kontrola sestaveného webu na http://localhost:5177
 ```
 

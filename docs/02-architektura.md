@@ -65,12 +65,13 @@ prehrady/
 │  │  ├─ damBreak.js          sestavení 2D úlohy: nádrž + hráz + průlom (u existující celým tělesem)
 │  │  ├─ damBody.js           těleso nové hráze: příčný řez, osa klenby, objem a hmotnost (docs/01, 4.6)
 │  │  ├─ damShape.js          tvar tělesa v terénu: půdorys do mapy a síť pro 3D i s průlomem
+│  │  ├─ breachTerrain.js     průlom v terénu 3D u existující hráze, jejíž těleso je v DMR
 │  │  ├─ valley.js            kde hráz přetíná údolí (střed průlomu, nejhlubší místo dna), odvodnění terénu
 │  │  ├─ damProfile.js        profil terénu pod osou hráze, kontrola tvaru (lomy, zavázání)
 │  │  ├─ riverNet.js          říční síť: úsek pod hrází, povodí proti proudu, strom přítoků
 │  │  ├─ shoreline.js         zpřesnění okraje zátopy na DMR 5G 2 m, břehová čára (marching squares),
 │  │  │                       síť hladiny a zjemněný terén u břehu pro 3D
-│  │  ├─ waveSurface.js       hladina vlny na vrcholech terénu 3D (okraj ve vrstevnici)
+│  │  ├─ waveSurface.js       hladina vlny na vrcholech terénu 3D (okraj ve vrstevnici, u hráze po její osu)
 │  │  ├─ bathymetry.js        syntetické dno nádrže (vzdálenosti, kalibrace na objem)
 │  │  ├─ existingDam.js       existující nádrž: hráz a hladina ze ZABAGED, dno, zátopa
 │  │  ├─ a05.js               výklad objemů prostorů DIBAVOD A05 (fyzikální kontrola)
@@ -161,12 +162,27 @@ a zasahuje pod terén: beton k základové spáře, násyp 1,5 m.
 - Při protržení se v tělese otevírá průlom. Je to tentýž lichoběžník jako v 2D modelu
   (`breachBottom`) v čase přehrávače.
 - Stejné stanice dávají půdorys pro mapu (`damOutline`).
-- Existující hráz má těleso v DMR, ve 3D je proto vyznačená jen její osa a průlom v ní vidět není.
 - Tlačítko „Na hráz“ postaví kameru na vzdušní stranu tak, aby se vešla celá koruna i vzdušní líc
   a terén z hráze zakrýval co nejméně (`lookAt`). Když je načtený jiný nebo hrubší výřez, stáhne
   nejdřív okolí hráze, aspoň 1,2 × 1,2 km v síti 2 m, u hrází nad 0,5 km v hrubší. Výřez mapy se nemění.
+  U protržené hráze zabere jen okolí průlomu: 500 m koruny, u širokého průlomu trojnásobek jeho šířky.
 - Po novém výpočtu zátopy se otevřený 3D pohled obnoví se stejným výřezem a kamerou; načtení jiného
   odkazu nebo scénáře ho zavře.
+
+**Průlom v existující hrázi** (`terrainBreach`, `setBreach`). Těleso je součástí DMR, takže se průlom
+ukáže snížením vrcholů terénu. Čára vyznačuje osu hráze v úrovni koruny a zůstane i nad průlomem.
+- Místo, šířka, hloubka a sklon stěn jsou stejné jako v 2D modelu (`breachProfile`). Otevírá se stejně
+  rychle (`breachOpen`), a to v čase přehrávače.
+- Jiná je délka po vodě. Model na hrubé síti prohloubí i dno nádrže až do trojnásobku výšky hráze, aby
+  voda měla kudy odtéct (docs/01, 4.3). Ve 3D by z toho byly jámy daleko od hráze, průlom tu proto
+  končí s jejím tělesem.
+- Pata líce je první místo aspoň v polovině hloubky průlomu, kde sklon terénu klesne pod 12 %. V ose
+  údolí ji udává `valleyCrossing`. Za patou se dno průlomu vrací k terénu ve sklonu 1 : 2.
+- Při okamžitém porušení zmizí celá hráz a odkryje se spojnice pat obou líců. Zbytky užší než tři
+  vrcholy (vtokové věže, pilíře) se srovnají s okolím, jinak by čněly jako jehly.
+- Odkrytá plocha má povrch zeminy, u postupného průlomu betonové nebo zděné hráze betonu.
+- Prochází jen body souvislé s průlomem v koruně, takže trvá do 0,1 s, a to jednou pro každou simulaci.
+  Vyzkoušeno na všech 141 hrázích, pro obvyklé porušení i pro přelití.
 
 **Přehrávání vlny.** Hlavní vlákno ukládá každý snímek simulace řídce (indexy mokrých buněk
 + hloubka v cm jako Uint16; Pastviny 1 h po 30 s = 121 snímků, 3,2 MB; strop 400 MB, pak se
@@ -175,10 +191,13 @@ Jeden přehrávač (▶/⏸, mezerník, časová osa, rychlost 1–30 min/s, smy
 (zobrazení „animace“) i 3D pohled; mezi snímky lineárně interpoluje hloubky.
 Ve 2D se převzorkování mřížky 5514 do pixelů mapy spočte jednou (`gridPixelMap`) a každý
 krok jen přebarví `<canvas>` vrstvy (`CanvasOverlay`, bez kódování PNG) – ~30 ms na snímek
-(1400 px). Sonda a připnuté body ukazují hloubku v čase přehrávače. Vlna má ve 3D pevné
+(1400 px). Sonda a připnuté body ukazují hloubku v čase přehrávače; dno v průlomu se přitom
+snižuje stejně jako v modelu (`modelBed`). Vlna má ve 3D pevné
 vrcholy (terénní síť), při každém kroku se přepíší jen jejich výšky, barvy a seznam trojúhelníků.
 Hladinu na vrcholech počítá `waveSurface` bilineárně ze sítě modelu a u břehu ji protáhne
 vodorovně pod terén, aby okraj ležel ve vrstevnici → ~3 ms na snímek u 226 tis. vrcholů.
+Buňka modelu (20 m) bývá širší než betonová hráz. Dokud hráz stojí, bere proto hladinu u ní jen ze
+stejné strany osy (`atDam`), jinak by voda prosvítala skrz zeď.
 Kreslí se jen trojúhelníky, kde voda aspoň v jednom vrcholu vystupuje nad terén (`waveTriangles`);
 suchá část sítě by jinak na vzdálených svazích terénem prosvítala.
 
@@ -359,4 +378,4 @@ se obnoví (`applyScenario`), viz docs/05.
 - Kaskády nádrží: protržení horní nádrže a průchod vlny dolní nádrží (síť DIBAVOD dává pořadí).
 - Seznam kandidátních profilů z Generelu LAPV (ruční digitalizace PDF) a automatické hledání
   profilů (maximalizace V/objem hráze, à la Stocks et al. 2021).
-- Sdílení scénáře v URL, export GeoTIFF/GeoPackage; animace vlny ve 3D s časovou osou.
+- Export hloubek a obálek vlny do GeoTIFF/GeoPackage (dnes jen CSV a GeoJSON zátopy).

@@ -209,6 +209,8 @@ samotné osy proto odtok neotevřelo: voda narazila na líc vedle ní.
 - Buňky na ose průlomu se od dna nádrže až k patě sníží na dno všechny. Voda teče jen přes hrany
   buněk a úzký průlom šikmo k síti by se jinak dotýkal jen rohy.
 - Původní údolí pod hrází neznáme: dno průlomu stoupá od paty lineárně ke koruně na koncích osy.
+- 3D pohled ukazuje tentýž průlom v jemném terénu (`breachTerrain.js`), jen ho ukončí s tělesem hráze
+  (docs/02, 3D pohled).
 - `settleShore` srovná na hrubé síti okraj nádrže. Buňky břehu, které jsou na ní pod hladinou,
   mají vodu od začátku. Jinak do nich natekla v první minutě a výtok z nádrže ukázal falešnou
   kulminaci.

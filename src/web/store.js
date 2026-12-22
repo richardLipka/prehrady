@@ -22,7 +22,7 @@ function setPageLang(l) {
   if (!globalThis.document) return;
   document.documentElement.lang = l;
   document.title = t('Přehrady ČR – zátopa, plnění a protržení hráze', 'Czech Dams – flooding, filling and failure of dams');
-  document.querySelector('meta[name=description]')?.setAttribute('content', t('Interaktivní model přehrad v ČR: zátopa, objem, plnění, protržení hráze a šíření vlny – v prohlížeči z otevřených dat ČÚZK, ČHMÚ a DIBAVOD.', 'Interactive model of dams in the Czech Republic: flood extent, volume, filling, dam failure and wave propagation – in the browser from ČÚZK, ČHMÚ and DIBAVOD open data.'));
+  document.querySelector('meta[name=description]')?.setAttribute('content', t('Interaktivní model přehrad v ČR: zátopa, objem, těleso hráze, plnění, protržení a šíření vlny na mapě i ve 3D – v prohlížeči z otevřených dat ČÚZK, ČHMÚ a DIBAVOD.', 'Interactive model of dams in the Czech Republic: flood extent, volume, dam body, filling, dam failure and wave propagation on the map and in 3D – in the browser from ČÚZK, ČHMÚ and DIBAVOD open data.'));
 }
 const LANG0 = initialLang();
 setPageLang(LANG0);

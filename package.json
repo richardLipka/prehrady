@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "author": "Richard Lipka (https://home.zcu.cz/~lipka/)",
-  "description": "Vizualizace a výpočet hypotetických přehrad v ČR: zátopa, objem, plnění, protržení hráze",
+  "description": "Hypotetické i existující přehrady v ČR: zátopa, návrh tělesa hráze, plnění, protržení a povodňová vlna, na mapě i ve 3D",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -4,6 +4,8 @@
 // RÚIAN:   https://ags.cuzk.gov.cz/arcgis/rest/services/RUIAN/MapServer
 // ZABAGED: https://ags.cuzk.gov.cz/arcgis/rest/services/ZABAGED_POLOHOPIS/MapServer
 
+import { t as tr, fail } from '../core/i18n.js';
+
 const BASE = 'https://ags.cuzk.gov.cz/arcgis/rest/services';
 
 /** Vybrané vrstvy (id podle služby, ověřeno 12/2026). */
@@ -49,7 +51,7 @@ export async function queryLayer(layer, bbox, { outSR = 5514, maxFeatures = 5000
     });
     // opakuje se celé stažení včetně čtení těla (přenos se může přerušit uprostřed)
     const fc = await retry(async () => {
-      if (signal?.aborted) throw new DOMException('zrušeno', 'AbortError');
+      if (signal?.aborted) throw new DOMException(tr('zrušeno', 'cancelled'), 'AbortError');
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), timeoutMs);
       const onAbort = () => ac.abort();
@@ -60,7 +62,8 @@ export async function queryLayer(layer, bbox, { outSR = 5514, maxFeatures = 5000
         return await resp.json();
       } catch (e) {
         if (signal?.aborted) throw e;
-        if (e.name === 'AbortError') throw new Error(`ČÚZK ${L.svc}/${L.id}: bez odpovědi do ${timeoutMs / 1000} s`);
+        if (e.name === 'AbortError') throw fail(() => tr(`ČÚZK ${L.svc}/${L.id}: bez odpovědi do ${timeoutMs / 1000} s`, `ČÚZK ${L.svc}/${L.id}: no response within ${timeoutMs / 1000} s`));
+        if (e instanceof TypeError) throw fail(() => tr(`ČÚZK ${L.svc}/${L.id}: spojení selhalo`, `ČÚZK ${L.svc}/${L.id}: connection failed`)); // fetch: síť nedostupná
         throw e;
       } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); }
     }, 3, signal);

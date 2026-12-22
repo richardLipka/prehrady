@@ -1,5 +1,5 @@
 import { MinHeap } from './heap.js';
-import { t as tr, locale } from './i18n.js';
+import { t as tr, num } from './i18n.js';
 
 // Syntetická batymetrie existující nádrže.
 //
@@ -286,10 +286,9 @@ export function fitBathymetry(f, o) {
       const A0 = 0.3, a1 = a;
       if (a > A0) a = V(Dd, B0, A0) >= o.target ? bisect(A0, a, (x) => V(Dd, B0, x), false) : A0;
       const short = 1 - V(Dd, B0) / o.target;
-      const n2 = (x) => x.toLocaleString(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       note = short > 0.005
-        ? tr(`objem se nad základ hráze nevejde ani s nejplnějším tvarem dna – model má o ${(short * 100).toFixed(0)} % menší objem`, `the volume does not fit above the dam foundation even with the fullest bed shape – the model holds ${(short * 100).toFixed(0)} % less`)
-        : a < a1 - 1e-3 ? tr(`objem větší, než se při výšce hráze vejde – plnější podélný tvar dna (a = ${n2(a)})`, `volume larger than fits at the dam height – fuller longitudinal bed profile (a = ${n2(a)})`)
+        ? tr(`objem se nad základ hráze nevejde ani s nejplnějším tvarem dna – model má o ${num(short * 100)} % menší objem`, `the volume does not fit above the dam foundation even with the fullest bed shape – the model holds ${num(short * 100)} % less`)
+        : a < a1 - 1e-3 ? tr(`objem větší, než se při výšce hráze vejde – plnější podélný tvar dna (a = ${num(a, 2)})`, `volume larger than fits at the dam height – fuller longitudinal bed profile (a = ${num(a, 2)})`)
           : tr('objem větší, než dovoluje výška hráze – zvětšena hloubka', 'volume larger than the dam height allows – depth increased');
     }
     else if (o.target < vLo) { b = B1; Dd = bisect(0.5, Dd, (x) => V(x, b), true); note = tr('objem menší, než odpovídá výšce hráze – zmenšena hloubka', 'volume smaller than the dam height implies – depth reduced'); }

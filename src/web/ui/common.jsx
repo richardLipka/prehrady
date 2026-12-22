@@ -1,8 +1,9 @@
 // Drobné sdílené komponenty rozhraní.
 import { useEffect, useRef, useState } from 'react';
-import { useApp, setParam } from '../store.js';
+import { useApp, setParam, LIMITS, validParam } from '../store.js';
 import { fmt, fmtDur } from '../engine.js';
-import { t as tr } from '../../core/i18n.js';
+import { buildingUse } from '../../core/codeLists.js';
+import { t as tr, say } from '../../core/i18n.js';
 
 /** Hostitel pro imperativní SVG graf z charts.js; překreslí se při změně deps i šířky. */
 export function Chart({ draw, deps, className = 'chart-host' }) {
@@ -34,12 +35,13 @@ export function Choice({ value, onChange, options, label }) {
 /**
  * Vstup navázaný na parametr ve store. S `options` ([[hodnota, popisek, nápověda?], …]) se volba
  * zobrazí jako řada přepínačů – všechny možnosti jsou vidět a vybírají se jedním kliknutím
- * (rozbalovací seznam zůstává jen pro dlouhé seznamy).
+ * (rozbalovací seznam zůstává jen pro dlouhé seznamy). Číslo mimo meze parametru (LIMITS) se
+ * srovná při opuštění pole nebo klávesou Enter, ne už během psaní.
  */
 export function Field({ k, label, help, onChange, children, options, ...rest }) {
   const v = useApp((s) => s.params[k]);
+  const pick = (val) => { setParam(k, val); onChange?.(val); };
   if (options) {
-    const pick = (val) => { setParam(k, val); onChange?.(val); };
     return (
       <div className={`seg-field${label ? '' : ' bare'}`} title={help} role="radiogroup" aria-label={label || help}>
         {label && <span>{label}</span>}
@@ -54,16 +56,17 @@ export function Field({ k, label, help, onChange, children, options, ...rest }) 
       </div>
     );
   }
-  const change = (e) => {
-    const t = e.target;
-    setParam(k, t.type === 'checkbox' ? t.checked : t.value);
-    onChange?.(t.type === 'checkbox' ? t.checked : t.value);
+  const change = (e) => pick(e.target.type === 'checkbox' ? e.target.checked : e.target.value);
+  const lim = LIMITS[k], range = lim && {
+    min: lim[0], max: lim[1],
+    onBlur: (e) => { const x = validParam(k, e.target.value); if (String(x) !== e.target.value) pick(x); },
+    onKeyDown: (e) => { if (e.key === 'Enter') e.target.blur(); },
   };
   const input = children
     ? <select value={v} onChange={change} {...rest}>{children}</select>
     : rest.type === 'checkbox'
       ? <input checked={!!v} onChange={change} {...rest} />
-      : <input value={v} onChange={change} {...rest} />;
+      : <input value={v} onChange={change} {...range} {...rest} />;
   if (rest.type === 'checkbox') return <label className="chk" title={help}>{input} {label}</label>;
   return (
     <label title={help}>
@@ -87,17 +90,17 @@ export function Warn({ level = '', children }) {
 
 export function Spinner() { return <span className="spinner" aria-hidden="true" />; }
 
-/** Číslovaná sekce panelu; zamčená sekce ukáže jen nápovědu, co ji odemkne. */
+/** Číslovaná sekce panelu; zamčená ukáže jen záhlaví (co ji odemkne, je napsané jednou nad nimi). */
 export function Section({ n, title, locked, lockedHint, open, onToggle, badge, children }) {
   return (
     <section className={`step${locked ? ' locked' : ''}${open ? ' open' : ''}`}>
-      <button className="step-head" onClick={onToggle} disabled={locked} aria-expanded={open}>
+      <button className="step-head" onClick={onToggle} disabled={locked} aria-expanded={!locked && !!open} title={locked ? lockedHint : undefined}>
         <span className="step-n">{n}</span>
         <span className="step-title">{title}</span>
         {badge && <span className="step-badge">{badge}</span>}
         <span className="step-chev">{locked ? '🔒' : open ? '▾' : '▸'}</span>
       </button>
-      {locked ? <p className="hint step-lock">{lockedHint}</p> : open && <div className="step-body">{children}</div>}
+      {!locked && open && <div className="step-body">{children}</div>}
     </section>
   );
 }
@@ -108,7 +111,7 @@ export function Impacts({ v, label, onRun }) {
     const p = v.progress;
     return <p className="hint"><Spinner /> {tr('Načítám budovy z RÚIAN', 'Loading buildings from RÚIAN')}{p?.total ? tr(` – dlaždice ${p.done} / ${p.total} (1 × 1 km), ${fmt(p.n)} budov`, ` – tile ${p.done} / ${p.total} (1 × 1 km), ${fmt(p.n)} buildings`) : '…'}</p>;
   }
-  if (v.error) return <><Warn level="error">{v.error}</Warn><button onClick={onRun}>{tr('Zkusit znovu', 'Try again')}</button></>;
+  if (v.error) return <><Warn level="error">{say(v.error)}</Warn><button onClick={onRun}>{tr('Zkusit znovu', 'Try again')}</button></>;
   const d = v.data;
   return (
     <div className="impacts">
@@ -123,9 +126,9 @@ export function Impacts({ v, label, onRun }) {
         ] : []),
       ]} />
       {d.failedTiles > 0 && <Warn>{tr(`Budovy pro ${d.failedTiles} z ${d.tiles} dlaždic se nepodařilo stáhnout (ČÚZK neodpověděl) – počty jsou nižší.`, `Buildings for ${d.failedTiles} of ${d.tiles} tiles could not be downloaded (ČÚZK did not respond) – the counts are lower.`)} <button className="ghost" onClick={onRun}>{tr('Zkusit znovu', 'Try again')}</button></Warn>}
-      {d.uses.length > 0 && <><h3>{tr('Podle využití', 'By use')}</h3><ul className="list">{d.uses.map(([k, n]) => <li key={k}>{n} × {k}</li>)}</ul></>}
+      {d.uses.length > 0 && <><h3>{tr('Podle využití', 'By use')}</h3><ul className="list">{d.uses.map(([k, n]) => <li key={k}>{n} × {k ? buildingUse(k) : tr('využití neuvedeno', 'use not stated')}</li>)}</ul></>}
       {d.areas.length > 0 && <><h3>{tr('Zatopená plocha v obcích', 'Flooded area by municipality')}</h3><ul className="list">{d.areas.map(([k, a, t]) => <li key={k}>{k}: {fmt(a / 1e4, 1)} ha{t != null ? <span className="muted"> · {tr('zaplavení za', 'flooded after')} {fmtDur(t)}</span> : ''}</li>)}</ul></>}
-      <p className="hint">{tr('Budovy jsou v mapě zvýrazněny červeně (najetím zobrazíte detail).', 'Buildings are highlighted in red on the map (hover for details).')}</p>
+      {d.buildings > 0 && <p className="hint">{tr('Budovy jsou v mapě zvýrazněny červeně (najetím zobrazíte detail).', 'Buildings are highlighted in red on the map (hover for details).')}</p>}
     </div>
   );
 }

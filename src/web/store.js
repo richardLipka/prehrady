@@ -15,10 +15,16 @@ function initialLang() {
   const nav = (globalThis.navigator?.languages ?? [globalThis.navigator?.language ?? 'cs']).join(',');
   return /(^|,)(cs|sk)/i.test(nav) ? 'cs' : 'en';
 }
+/** Nastaví jazyk textů i záhlaví stránky (titulek, popis a atribut lang). */
+function setPageLang(l) {
+  setLangCore(l);
+  if (!globalThis.document) return;
+  document.documentElement.lang = l;
+  document.title = t('Přehrady ČR – zátopa, plnění a protržení hráze', 'Czech Dams – flooding, filling and failure of dams');
+  document.querySelector('meta[name=description]')?.setAttribute('content', t('Interaktivní model přehrad v ČR: zátopa, objem, plnění, protržení hráze a šíření vlny – v prohlížeči z otevřených dat ČÚZK, ČHMÚ a DIBAVOD.', 'Interactive model of dams in the Czech Republic: flood extent, volume, filling, dam failure and wave propagation – in the browser from ČÚZK, ČHMÚ and DIBAVOD open data.'));
+}
 const LANG0 = initialLang();
-setLangCore(LANG0);
-export const docTitle = () => t('Přehrady ČR – zátopa, plnění a protržení hráze', 'Czech Dams – flooding, filling and failure of dams');
-if (globalThis.document) { document.documentElement.lang = LANG0; document.title = docTitle(); }
+setPageLang(LANG0);
 export const readyText = () => t('Připraveno. Nakreslete hráz do mapy, nebo vyberte existující nádrž.', 'Ready. Draw a dam on the map or pick an existing reservoir.');
 
 export function createStore(initial) {
@@ -47,11 +53,22 @@ export const DEFAULT_PARAMS = {
   // 3D a přehrávač
   v3exag: 2, v3base: 'ZTM', v3water: 'auto', v3rivers: true, speed: 600, loop: false,
 };
+/** Meze číselných parametrů [od, do]. */
+export const LIMITS = { height: [2, 150], freeboard: [0, 10], evap: [0, 2000], km: [2, 60], hours: [0.5, 48] };
+/** Povolená hodnota parametru: mimo meze → nejbližší mez, prázdná nebo nečíselná → výchozí. */
+export function validParam(k, v) {
+  if (!LIMITS[k]) return v;
+  const [lo, hi] = LIMITS[k], x = String(v ?? '').trim() === '' ? NaN : +v;
+  return isFinite(x) ? Math.min(hi, Math.max(lo, x)) : DEFAULT_PARAMS[k];
+}
+
+/** Text sondy hloubky, dokud kurzor nebyl nad mapou. */
+export const probeHint = () => t('Najeďte kurzorem na nádrž nebo údolí.', 'Hover over the reservoir or the valley.');
 
 export const store = createStore({
   params: { ...DEFAULT_PARAMS },
   lang: LANG0,
-  status: { text: readyText(), kind: 'info' },
+  status: { text: readyText, kind: 'info' }, // text smí být funkce – složí se až při vykreslení (say)
   tab: 'new',             // 'new' = navržená hráz, 'existing' = existující nádrž
   drawing: false, nPts: 0,
   profile: null,          // { prof, an, fixed } nebo { error }
@@ -60,15 +77,16 @@ export const store = createStore({
   computing: false,
   res: null,              // souhrn spočtené nádrže pro UI
   level: null,
-  sharpInfo: null,        // { area, src }
+  sharpInfo: null,        // { area, dmr5g }
   warnings: [],
   impacts: null, breakImpacts: null, // { loading } | { error } | { data }
   ws: null, wsError: null, analogs: [], fill: null, fillBusy: false,
   trib: null,             // { loading } | { error } | { …souhrn }
   tribSel: null,
-  breakState: 'idle', breakInfo: null, breakT: null, outflow: null,
-  legend: null,
-  probeHtml: t('Najeďte kurzorem na nádrž nebo údolí.', 'Hover over the reservoir or the valley.'), probeMode: false, nProbes: 0,
+  breakState: 'idle', breakT: null, outflow: null,
+  breakInfo: null,        // parametry průlomu, nastavení běhu (opt), síť, spočtený čas a voda za mezí (left)
+  legend: null, shown: null, // co je v mapě: 'reservoir' = nádrž, 'wave' = vlna
+  probeHtml: probeHint, probeMode: false, nProbes: 0,
   v3: { open: false, info: '', probeHtml: '' },
   player: { visible: false, t0: 0, t1: 0, t: 0, playing: false },
   cache: null,
@@ -79,3 +97,9 @@ export const useApp = (sel) => useSyncExternalStore(store.subscribe, () => sel(s
 export const P = () => store.get().params;
 export function setParam(k, v) { store.set((s) => ({ params: { ...s.params, [k]: v } })); }
 export const setStatus = (text, kind = 'info') => store.set({ status: { text, kind } });
+/** Přepne jazyk rozhraní a zapamatuje si ho. */
+export function applyLang(l) {
+  setPageLang(l);
+  try { localStorage.setItem('lang', l); } catch { /* soukromý režim */ }
+  store.set({ lang: l });
+}

@@ -12,7 +12,7 @@
 // Body, které s ostatními nesouhlasí ani v nejlepším výkladu, jsou označeny jako
 // nespolehlivé – nepoužijí se ke kalibraci dna ani k hodnocení modelu.
 
-import { t as tr, locale } from './i18n.js';
+import { t as tr, num } from './i18n.js';
 const pos = (v) => v != null && v > 0;
 
 /**
@@ -115,7 +115,7 @@ export function interpretA05(n, zs = null, polyArea = null) {
   const name = { stal: tr('stálé nadržení', 'dead storage'), zas: tr('zásobní prostor', 'conservation pool'), ovl: tr('ovladatelná retence', 'flood-control pool') };
   if (best.hyp === 'cum') notes.push(tr('objem zásobního prostoru v A05 je celkový objem při jeho kótě (ne přírůstek nad stálým nadržením)', 'the A05 conservation-pool volume is the total volume at its level (not the increment above dead storage)'));
   if (best.hyp === 'celk=zas') notes.push(tr('celkový objem v A05 patří ke kótě zásobního prostoru (= stálé + zásobní), objem retence chybí', 'the A05 total volume belongs to the conservation-pool level (= dead + conservation), the flood-control volume is missing'));
-  if (badDeadLevel(n)) notes.push(tr(`kóta stálého nadržení ${n.kota_stal} m n. m. v A05 leží hluboko pod základem hráze – překlep, nepoužije se`, `the A05 dead-storage level ${n.kota_stal} m a.s.l. lies far below the dam foundation – a typo, not used`));
+  if (badDeadLevel(n)) notes.push(tr(`kóta stálého nadržení ${num(n.kota_stal, 2)} m n. m. v A05 leží hluboko pod základem hráze – překlep, nepoužije se`, `the A05 dead-storage level ${num(n.kota_stal, 2)} m a.s.l. lies far below the dam foundation – a typo, not used`));
   for (const p of P) if (p.volume != null && !p.volumeOk) notes.push(tr(`objem ${name[p.key]} v A05 je fyzikálně v rozporu s ostatními kótami a plochami`, `the A05 volume of the ${name[p.key]} physically contradicts the other levels and areas`));
   for (const p of P) if (p.area != null && !p.areaOk) notes.push(tr(`plocha ${name[p.key]} v A05 je v rozporu s plochami při ostatních kótách`, `the A05 area of the ${name[p.key]} contradicts the areas at the other levels`));
   return { hyp: best.hyp, points: P, notes, penalty: best.penalty, areaPenalty: areaPenalty(P) };

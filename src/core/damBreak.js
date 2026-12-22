@@ -12,7 +12,31 @@ import { rasterizePolyline, stationing } from './rasterize.js';
 import { CREST_WIDTH, FACE_SLOPE } from './valley.js';
 import { froehlich2008, peakOutflowEstimates } from './breach.js';
 import { atLevel } from './reservoir.js';
-import { t as tr, locale } from './i18n.js';
+import { t as tr, num } from './i18n.js';
+
+/**
+ * Kolik údolí za mezí oblasti se ještě počítá, ale neukazuje [m]: vyšší vlna zpětně ovlivní delší
+ * úsek. Hladina těsně před okrajem sítě záleží na odhadu, jak voda odtéká dál (openEdges.js);
+ * Švihov s mezí 5 km pod hrází: do 0,5 km od okraje o 4–5 m níž, od 2 km dál už jen o 0,1 m.
+ * @param {number} hb výška vody u hráze [m]
+ */
+const beyondLimit = (hb) => Math.min(3000, Math.max(2000, 50 * hb));
+
+/**
+ * Zobrazená oblast 2D modelu: zvolený dosah kolem paty hráze a celá nádrž. Velká oblast dostane
+ * hrubší síť – rozlišení se zdvojnásobí, dokud se nevejde do `maxCells` buněk.
+ * @param {number[]} foot pata hráze
+ * @param {number[]} pool obálka nádrže při hladině v okamžiku porušení
+ * @param {number} km dosah od hráze [km]
+ * @param {number} res zvolené rozlišení [m]
+ * @returns {{bbox:number[], res:number}}
+ */
+export function modelArea([fx, fy], [x0, y0, x1, y1], km, res, maxCells = 6e6) {
+  const R = km * 1000;
+  const bbox = [Math.min(x0, fx - R) - 100, Math.min(y0, fy - R) - 100, Math.max(x1, fx + R) + 100, Math.max(y1, fy + R) + 100];
+  while (((bbox[2] - bbox[0]) / res) * ((bbox[3] - bbox[1]) / res) > maxCells) res *= 2;
+  return { bbox, res };
+}
 
 /** Pata líce na suchu: terén kolem středu buňky klesá pozvolněji než 1:8,3 (líc i 1:4 je strmější). */
 const TOE_SLOPE = 0.12;
@@ -152,12 +176,13 @@ export function settleShore(grid, h, { level, crest, reservoir, rings = 2 }) {
  * @param {number} [o.manning=0.045]
  * @param {number} [o.widthFactor] násobek šířky průlomu (scénáře nejistoty)
  * @param {number} [o.timeFactor] násobek doby vzniku průlomu
- * @param {number} [o.maxCells=6e6]
+ * @param {number} [o.maxCells=6e6] nejvíc buněk zobrazené oblasti
+ * @returns {Promise<object>} `solver` a jeho síť `grid`; `view` je její výřez po zvolený dosah
+ *   {grid, cut, inside, rim, border}: cut(pole) vyřízne totéž z pole řešiče, inside(buňka) řekne,
+ *   jestli do něj patří; rim a border jsou buňky podél meze a u státní hranice, kudy voda odtéká
  */
 export async function setupDamBreak(dem, reservoir, o) {
-  const level = o.level;
-  let res = o.res ?? 10;
-  const R = (o.downstreamKm ?? 12) * 1000;
+  const level = o.level, hb = level - reservoir.zFoot;
   const rg = reservoir.grid;
   const [fx, fy] = reservoir.footXY;
   // obálka nádrže při hladině
@@ -167,10 +192,10 @@ export async function setupDamBreak(dem, reservoir, o) {
     const [x, y] = rg.center(c);
     if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
   }
-  const bbox = [Math.min(bx0, fx - R) - 100, Math.min(by0, fy - R) - 100, Math.max(bx1, fx + R) + 100, Math.max(by1, fy + R) + 100];
-  while (((bbox[2] - bbox[0]) / res) * ((bbox[3] - bbox[1]) / res) > (o.maxCells ?? 6e6)) res *= 2;
-  o.onStatus?.(`${tr('DMR pro 2D model', 'DEM for the 2D model')}: ${res} m, ${((bbox[2] - bbox[0]) / 1000).toFixed(1)} × ${((bbox[3] - bbox[1]) / 1000).toFixed(1)} km`);
-  const grid = await dem.getGrid(bbox, res, (d, t) => o.onStatus?.(`stahuji DMR ${d}/${t}`));
+  const { bbox, res } = modelArea([fx, fy], [bx0, by0, bx1, by1], o.downstreamKm ?? 12, o.res ?? 10, o.maxCells);
+  o.onStatus?.(`${tr('DMR pro 2D model', 'DEM for the 2D model')}: ${res} m, ${num((bbox[2] - bbox[0]) / 1000, 1)} × ${num((bbox[3] - bbox[1]) / 1000, 1)} km`);
+  const pad = Math.ceil(beyondLimit(hb) / res), m = pad * res; // násobek res: výřez leží na téže síti
+  const grid = await dem.getGrid([bbox[0] - m, bbox[1] - m, bbox[2] + m, bbox[3] + m], res, (d, t) => o.onStatus?.(`${tr('stahuji DMR', 'downloading the DEM')} ${d}/${t}`));
   const z = grid.data;
   const N = grid.width * grid.height;
 
@@ -205,7 +230,6 @@ export async function setupDamBreak(dem, reservoir, o) {
 
   // parametry průlomu
   const Vw = atLevel(reservoir.curve, level).volume;
-  const hb = level - reservoir.zFoot;
   const mode = o.mode ?? 'overtopping';
   let breach;
   if (mode === 'instant') {
@@ -255,11 +279,33 @@ export async function setupDamBreak(dem, reservoir, o) {
 
   const solver = new InertialSolver({ z, width: grid.width, height: grid.height, dx: res, h, manning: o.manning ?? 0.045, boundary: 'open' });
   solver.addBreach({ cells: Int32Array.from(bc), zEnd: Float32Array.from(bz), tf: breach.failureTime });
+  const W = grid.width, w = W - 2 * pad, ht = grid.height - 2 * pad, i0 = pad * W + pad, rim = [];
+  for (let k = 0; k < w; k++) rim.push(i0 + k, i0 + (ht - 1) * W + k);
+  for (let k = 0; k < ht; k++) rim.push(i0 + k * W, i0 + k * W + w - 1);
+  const inside = (i) => { const c = i % W - pad, r = (i - i % W) / W - pad; return c >= 0 && r >= 0 && c < w && r < ht; };
+  const view = { grid: grid.crop(pad, pad, w, ht), cut: (a) => grid.cut(a, pad, pad, w, ht), inside, rim, border: solver.edges.border.filter(inside) };
   return {
-    solver, grid, breach, Vw, hb,
+    solver, grid, view, breach, Vw, hb,
     body: body && { cells: body.cells.length, reach: body.reach },
     shore,
     peakEstimates: peakOutflowEstimates(Vw, hb),
     initialVolume: solver.totalVolume(),
   };
+}
+
+/**
+ * Voda, která opustila zobrazenou oblast: za mez dosahu a přes státní hranici, za kterou výšky
+ * chybí. Nic ji nezadrží, jen se dál nesleduje.
+ * @param {object} sb výsledek setupDamBreak
+ * @param {Float32Array} [h] hloubky v zobrazené oblasti (jinak se vyříznou z řešiče)
+ * @returns {{limit: ?{t:number, volume:number}, border: ?{t:number, volume:number}}}
+ *   kdy vlna k mezi / ke hranici došla [s] a kolik vody za ně odteklo [m³]; null = nedošla
+ */
+export function departures({ solver, view, initialVolume }, h = view.cut(solver.h)) {
+  const first = (cells) => { let t = Infinity; for (const i of cells) if (solver.arrival[i] < t) t = solver.arrival[i]; return t; };
+  let sum = 0, over = 0;
+  for (let i = 0; i < h.length; i++) sum += h[i];
+  for (const [i, V] of solver.beyond) if (view.inside(i)) over += V;
+  const past = Math.max(0, initialVolume - sum * view.grid.cellArea - over), tl = first(view.rim), tb = first(view.border);
+  return { limit: tl < Infinity ? { t: tl, volume: past } : null, border: tb < Infinity ? { t: tb, volume: over } : null };
 }

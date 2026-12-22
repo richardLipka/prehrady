@@ -1,7 +1,6 @@
 // Dopady zátopy / povodňové vlny: budovy, části obcí (obyvatelé), plocha v obcích.
 // Vstupem jsou GeoJSON vrstvy v EPSG:5514 (src/data/cuzkVector.js) a rastr hloubek.
 import { fillPolygon } from './rasterize.js';
-import { t as tr, locale } from './i18n.js';
 
 const polysOf = (geom) => geom.type === 'Polygon' ? [geom.coordinates] : geom.type === 'MultiPolygon' ? geom.coordinates : [];
 
@@ -67,7 +66,7 @@ export function summarizeBuildings(flooded, castiObce = [], totalsByCast = {}) {
   for (const b of flooded) {
     byDepth[depthClass(b.maxDepth)]++;
     const p = b.feature.properties ?? {};
-    const use = p.zpusobvyuzitikod ?? 'neuvedeno';
+    const use = p.zpusobvyuzitikod ?? ''; // '' = využití neuvedeno
     byUse[use] = (byUse[use] ?? 0) + 1;
     if (p.castobce != null) byCast[p.castobce] = (byCast[p.castobce] ?? 0) + 1;
   }
@@ -80,29 +79,7 @@ export function summarizeBuildings(flooded, castiObce = [], totalsByCast = {}) {
   return { count: flooded.length, byDepth, byUse, byCast, people, estPeople: people.reduce((s, p) => s + p.est, 0) };
 }
 
-/** Číselník RÚIAN – způsob využití stavebního objektu (doména pole zpusobvyuzitikod, ČÚZK 12/2026). */
-export const ZPUSOB_VYUZITI = {
-  1: 'průmyslový objekt', 2: 'zemědělská usedlost', 3: 'objekt k bydlení', 4: 'objekt lesního hospodářství',
-  5: 'objekt občanské vybavenosti', 6: 'bytový dům', 7: 'rodinný dům', 8: 'stavba pro rodinnou rekreaci',
-  9: 'stavba pro shromažďování osob', 10: 'stavba pro obchod', 11: 'stavba ubytovacího zařízení',
-  12: 'stavba pro výrobu a skladování', 13: 'zemědělská stavba', 14: 'stavba pro administrativu',
-  15: 'stavba občanského vybavení', 16: 'stavba technického vybavení', 17: 'stavba pro dopravu', 18: 'garáž',
-  19: 'jiná stavba', 20: 'víceúčelová stavba', 21: 'skleník', 22: 'přehrada', 23: 'hráz přehrazující vodní tok',
-  24: 'protipovodňová hráz', 25: 'hráz umělé nádrže', 26: 'jez', 27: 'stavba k plavebním účelům',
-  28: 'vodní elektrárna', 29: 'odkaliště', 30: 'rozestavěné jednotky',
-};
-const ZPUSOB_VYUZITI_EN = {
-  1: 'industrial building', 2: 'farmstead', 3: 'residential building', 4: 'forestry building',
-  5: 'civic amenity building', 6: 'apartment building', 7: 'family house', 8: 'recreational cottage',
-  9: 'assembly building', 10: 'retail building', 11: 'accommodation building',
-  12: 'production and storage building', 13: 'agricultural building', 14: 'office building',
-  15: 'public facility building', 16: 'technical facility', 17: 'transport building', 18: 'garage',
-  19: 'other building', 20: 'multi-purpose building', 21: 'greenhouse', 22: 'dam', 23: 'dam across a stream',
-  24: 'flood levee', 25: 'reservoir dam', 26: 'weir', 27: 'navigation structure',
-  28: 'hydropower plant', 29: 'tailings pond', 30: 'units under construction',
-};
-/** Název způsobu využití v jazyce rozhraní (undefined pro neznámý kód). */
-export const useName = (k) => tr(ZPUSOB_VYUZITI[k], ZPUSOB_VYUZITI_EN[k]);
+/** Kódy využití RÚIAN, ve kterých se bydlí (číselník viz codeLists.js). */
 export const OBYTNE = new Set([2, 3, 6, 7]);
 
 /**

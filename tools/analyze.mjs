@@ -12,7 +12,8 @@ import { queryLayer } from '../src/data/cuzkVector.js';
 import { computeReservoirAuto } from '../src/core/autoReservoir.js';
 import { atLevel, depthAt } from '../src/core/reservoir.js';
 import { toJtsk, toWgs } from '../src/core/crs.js';
-import { floodedBuildings, estimatePeople, areaByMunicipality, summarizeBuildings, ZPUSOB_VYUZITI } from '../src/core/impacts.js';
+import { floodedBuildings, estimatePeople, areaByMunicipality, summarizeBuildings } from '../src/core/impacts.js';
+import { buildingUse } from '../src/core/codeLists.js';
 import { setDataLoader, loadStations, watershedAt, siteArea, loadDaily } from '../src/data/hydro.js';
 import { pickAnalogStations, transferCharacteristics, mzp, fillDaysFromMean, fillingStatistics } from '../src/core/inflow.js';
 import { setupDamBreak } from '../src/core/damBreak.js';
@@ -87,7 +88,7 @@ const fl = floodedBuildings(bud, g, d.depth);
 const ppl = estimatePeople(fl);
 const sum = summarizeBuildings(fl);
 console.log(`\nZatopené budovy (RÚIAN): ${fl.length}, z toho obytných bytů ${ppl.dwellings} → odhad ${ppl.people} obyvatel`);
-for (const [kod, n] of Object.entries(sum.byUse).sort((a, b) => b[1] - a[1]).slice(0, 8)) console.log(`  ${String(n).padStart(5)} × ${ZPUSOB_VYUZITI[kod] ?? kod}`);
+for (const [kod, n] of Object.entries(sum.byUse).sort((a, b) => b[1] - a[1]).slice(0, 8)) console.log(`  ${String(n).padStart(5)} × ${kod ? buildingUse(kod) : 'neuvedeno'}`);
 console.log('Zatopená plocha v obcích:');
 for (const o of areaByMunicipality(obce, g, d.depth)) console.log(`  ${o.nazev.padEnd(28)} ${fmt(o.area / 1e4, 1).padStart(8)} ha`);
 

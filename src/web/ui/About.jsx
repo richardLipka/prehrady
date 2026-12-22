@@ -66,7 +66,7 @@ const ALGOS = [
     <>Topology of DIBAVOD reaches (reach → next downstream), upstream search, A07 catchment areas split by reach length, <b>Strahler order</b> (Strahler 1957) for line widths.</>]],
   [['Plnění nádrže', 'Reservoir filling'], [
     <>Hydrologická analogie (ČSN 75 1400): denní řada analogové stanice ČHMÚ přenesená poměrem ploch povodí, odtok MZP podle Q355 (NV 401/2015 Sb.), výpar z hladiny se sezónním rozložením; simulace se startem v každém měsíci řady → rozdělení doby plnění.</>,
-    <>Hydrological analogy (ČSN 75 1400): the daily series of an analogue ČHMÚ station transferred by the ratio of catchment areas, minimum residual flow from Q355 (Government Decree 401/2015), seasonal evaporation from the surface; a simulation started in every month of the series → distribution of the filling time.</>]],
+    <>Hydrological analogy (ČSN 75 1400): the daily series of an analogue ČHMÚ station transferred by the ratio of catchment areas, minimum residual flow from Q355 (Government Regulation 401/2015), seasonal evaporation from the surface; a simulation started in every month of the series → distribution of the filling time.</>]],
   [['Zasažené budovy', 'Affected buildings'], [
     <>Budova je zasažená, když voda zasáhne kteroukoli buňku jejího půdorysu (u malých budov těžiště); maximální hloubka a čas prvního zaplavení se berou z těchto buněk. Obyvatelé = byty v obytných budovách × 2,3. Budovy RÚIAN se stahují jen pro <b>dlaždice 1 × 1 km, které voda skutečně zasahuje</b> (ne celou obálku zátopy), nejvýš čtyři souběžně, každý dotaz s časovým limitem 30 s a třemi opakováními; nedostupné dlaždice se ohlásí a výsledek se zobrazí i bez nich. Stažené dlaždice zůstávají v paměti, jiná hladina se jen přepočítá. Při protržení se dlaždice dotahují průběžně podle rozlivu vlny, každá jen jednou, a doplní se druh a název objektu ze ZABAGED (významné objekty). Budovy se kreslí na canvas.</>,
     <>A building is affected when water reaches any cell of its footprint (the centroid for small buildings); the maximum depth and time of first flooding come from those cells. Residents = dwellings in residential buildings × 2.3. RÚIAN buildings are fetched only for the <b>1 × 1 km tiles actually touched by water</b> (not the whole flood envelope), at most four at a time, each request with a 30 s timeout and three retries; unavailable tiles are reported and the result is shown without them. Fetched tiles stay in memory, so another level only recomputes. In a dam break, tiles are fetched progressively as the wave spreads, each only once, and the object type and name are added from ZABAGED (important objects). Buildings are drawn on a canvas.</>]],
@@ -74,8 +74,8 @@ const ALGOS = [
     <>Šířka a doba vzniku průlomu podle <b>Froehlicha (2008)</b>; kontrola kulminace regresemi Froehlich 1995, MacDonald &amp; Langridge-Monopolis 1984, USBR 1988 a Webby 1996; výtok z nádrže jako přepad přes lichoběžníkový průlom s rostoucími rozměry (Fread, DAMBRK/BREACH). U existující hráze se průlom prořízne <b>celým tělesem</b> zachyceným v DMR (koruna i oba líce až k patě), ne jen osou, a jeho střed leží v místě, kde hráz přetíná údolí.</>,
     <>Breach width and formation time after <b>Froehlich (2008)</b>; the peak is checked against the regressions of Froehlich 1995, MacDonald &amp; Langridge-Monopolis 1984, USBR 1988 and Webby 1996; outflow from the reservoir as a weir over a growing trapezoidal breach (Fread, DAMBRK/BREACH). For an existing dam the breach cuts through the <b>whole dam body</b> captured in the DEM (the crest and both faces down to the toe), not just the axis, and is centred where the dam crosses the valley.</>]],
   [['Šíření vlny', 'Wave propagation'], [
-    <>2D model mělké vody ve formulaci <b>local-inertial</b> (Bates et al. 2010; de Almeida et al. 2012, LISFLOOD-FP) přímo na rastru DMR, s Manningovým odporem; výsledkem je okamžitá a maximální hloubka a čas příchodu vlny.</>,
-    <>A 2D shallow-water model in the <b>local-inertial</b> formulation (Bates et al. 2010; de Almeida et al. 2012, LISFLOOD-FP) directly on the DEM raster with Manning friction; it yields the current and maximum depth and the wave arrival time.</>]],
+    <>2D model mělké vody ve formulaci <b>local-inertial</b> (Bates et al. 2010; de Almeida et al. 2012, LISFLOOD-FP) přímo na rastru DMR, s Manningovým odporem; výsledkem je okamžitá a maximální hloubka a čas příchodu vlny. Dosah určuje jen to, kam až se vlna ukazuje: na mezi ji nic nezadrží. Počítá se i skrytý pás 2–3 km za ní a z něj voda odtéká dál rovnoměrným proudem ve sklonu údolí; stejně odtéká přes státní hranici, kde výšková data končí.</>,
+    <>A 2D shallow-water model in the <b>local-inertial</b> formulation (Bates et al. 2010; de Almeida et al. 2012, LISFLOOD-FP) directly on the DEM raster with Manning friction; it yields the current and maximum depth and the wave arrival time. The reach only sets how far the wave is shown: nothing holds it back at the limit. A hidden strip of 2–3 km beyond it is computed too, and from there the water flows on as uniform flow at the slope of the valley; it leaves the same way across the state border, where the elevation data end.</>]],
   [['Kulminace a rychlost', 'Peak and velocity'], [
     <>Řešič za běhu ukládá v každé buňce obálky: max. hloubku a <b>čas kulminace</b> (nejvyšší stav, po němž hladina klesá), max. rychlost se směrem, max. součin h·v a dobu zaplavení nad 10 cm. Rychlost v buňce je průměr toků na hranách dělený hloubkou (pro h &gt; 5 cm). Local-inertial vynechává advekční člen, a proto v nadkritickém proudění (strmá údolí, blízko průlomu) rychlost čela vlny jen odhaduje (Neal et al. 2012; Cozzolino et al. 2019); max. hloubky a rozliv jsou spolehlivější než časy příchodu.</>,
     <>During the run the solver stores per-cell envelopes: max. depth and the <b>time of peak</b> (the highest level, after which the water recedes), max. velocity with direction, max. product h·v and the duration of flooding above 10 cm. The cell velocity is the mean of the edge fluxes divided by the depth (for h &gt; 5 cm). Local-inertial omits the advection term, so in supercritical flow (steep valleys, near the breach) the wave-front speed is only an estimate (Neal et al. 2012; Cozzolino et al. 2019); max. depths and extent are more reliable than arrival times.</>]],
@@ -96,16 +96,8 @@ const ALGOS = [
     <>Everything runs in the browser (Web Worker), without a server. Elevation tiles are stored on disk compressed (heights in cm, neighbour predictor, zigzag varint and deflate, ~5.5× smaller) with a size limit and least-recently-used eviction. Requests to ČÚZK services have a timeout and are retried with a delay, so a stalled connection does not block the computation.</>]],
 ];
 
-/** Anglické názvy skupin literatury (refs.js je česky, sdílí ho i docs/01-reserse.md). */
-const LIT_EN = {
-  'Zátopa, terén a vizualizace': 'Flooding, terrain and visualisation',
-  'Batymetrie a objemy nádrží': 'Bathymetry and reservoir volumes',
-  'Průlom hráze': 'Dam breach',
-  'Mělká voda a šíření vlny': 'Shallow water and wave propagation',
-  'Ohrožení a nejistota': 'Hazard and uncertainty',
-  'Hydrologie, normy a předpisy': 'Hydrology, standards and regulations',
-};
-const L2 = ([cs, en]) => tr(cs, en);
+/** Dvojice [česky, anglicky] v jazyce rozhraní; text stejný v obou jazycích zůstane. */
+const L2 = (x) => (Array.isArray(x) ? tr(x[0], x[1]) : x);
 
 export function About() {
   const open = useApp((s) => s.about);
@@ -143,7 +135,7 @@ export function About() {
             <h3>{L2(g)}</h3>
             <ul className="src-list">
               {rows.map(([name, use, lic, url, cite], i) => (
-                <li key={i}><A href={url}>{L2(name)}</A><div className="hint">{L2(use)} · <i>{Array.isArray(lic) ? L2(lic) : lic}</i></div>
+                <li key={i}><A href={url}>{L2(name)}</A><div className="hint">{L2(use)} · <i>{L2(lic)}</i></div>
                   <div className="cite">{L2(cite)} {tr('Dostupné z:', 'Available at:')} <A href={url}>{url}</A></div></li>
               ))}
             </ul>
@@ -157,11 +149,11 @@ export function About() {
         )}
         {tab === 'alg' && <p className="hint">{tr('Podrobná rešerše, literatura a ověření na existujících nádržích jsou v ', 'A detailed review, references and validation on existing reservoirs are in the ')}<A href="https://github.com/richardLipka/prehrady/tree/main/docs">{tr('dokumentaci projektu', 'project documentation')}</A>{tr('.', ' (in Czech).')}</p>}
         {tab === 'lit' && LITERATURE.map(([g, rows]) => (
-          <section key={g}>
-            <h3>{tr(g, LIT_EN[g])}</h3>
+          <section key={g[0]}>
+            <h3>{L2(g)}</h3>
             <ol className="lit-list">
               {rows.map(([au, title, src, link], i) => (
-                <li key={i}>{au}: <i>{title}</i>. {src}.{link && <> <A href={refUrl(link)}>{/^https?:/.test(link) ? tr('odkaz', 'link') : `doi:${link}`}</A></>}</li>
+                <li key={i}>{L2(au)}: <i>{L2(title)}</i>. {L2(src)}.{link && <> <A href={refUrl(link)}>{/^https?:/.test(link) ? tr('odkaz', 'link') : `doi:${link}`}</A></>}</li>
               ))}
             </ol>
           </section>
@@ -171,12 +163,12 @@ export function About() {
             <p><b>{tr('Autor', 'Author')}:</b> <A href="https://home.zcu.cz/~lipka/">Richard Lipka</A><br />
               {tr('Katedra informatiky a výpočetní techniky, Fakulta aplikovaných věd, Západočeská univerzita v Plzni', 'Department of Computer Science and Engineering, Faculty of Applied Sciences, University of West Bohemia in Pilsen')}</p>
             <p><b>{tr('Licence', 'Licence')}:</b> {tr('zdrojový kód je šířen pod ', 'the source code is distributed under the ')}<A href={`${BASE}LICENSE.txt`}>{tr('licencí MIT', 'MIT licence')}</A>. {tr('Zdrojový kód', 'Source code')}: <A href="https://github.com/richardLipka/prehrady">github.com/richardLipka/prehrady</A>.</p>
-            <p><b>{tr('Citace aplikace', 'How to cite')}:</b> <span className="cite">Lipka, R. (2026): Přehrady ČR – zátopa, plnění a protržení hráze [software]. {tr('Západočeská univerzita v Plzni. Dostupné z:', 'University of West Bohemia in Pilsen. Available at:')} <A href="https://richardlipka.github.io/prehrady/">https://richardlipka.github.io/prehrady/</A></span></p>
-            <p><b>{tr('Data', 'Data')}</b> {tr('podléhají licencím svých poskytovatelů (viz Zdroje dat); při dalším užití uveďte zdroj, např. „© ČÚZK, ČHMÚ, VÚV TGM (DIBAVOD)“.', 'are subject to the licences of their providers (see Data sources); when reusing them, credit the source, e.g. “© ČÚZK, ČHMÚ, VÚV TGM (DIBAVOD)”.')}</p>
+            <p><b>{tr('Citace aplikace', 'How to cite')}:</b> <span className="cite">Lipka, R. (2026): {tr('Přehrady ČR – zátopa, plnění a protržení hráze', 'Czech Dams – flooding, filling and failure of dams')} [software]. {tr('Západočeská univerzita v Plzni. Dostupné z:', 'University of West Bohemia in Pilsen. Available at:')} <A href="https://richardlipka.github.io/prehrady/">https://richardlipka.github.io/prehrady/</A></span></p>
+            <p><b>Data</b> {tr('podléhají licencím svých poskytovatelů (viz Zdroje dat); při dalším užití uveďte zdroj, např. „© ČÚZK, ČHMÚ, VÚV TGM (DIBAVOD)“.', 'are subject to the licences of their providers (see Data sources); when reusing them, credit the source, e.g. “© ČÚZK, ČHMÚ, VÚV TGM (DIBAVOD)”.')}</p>
             <p><b>{tr('Knihovny', 'Libraries')}:</b> <A href="https://leafletjs.com/">Leaflet</A> (BSD-2), <A href="https://threejs.org/">three.js</A> (MIT), <A href="https://react.dev/">React</A> (MIT), <A href="https://proj4js.org/">proj4js</A> (MIT), <A href="https://vite.dev/">Vite</A> (MIT).</p>
             <div className="logos big">
               <A href="https://www.kiv.zcu.cz/"><span className="logo-kiv"><img src={`${BASE}img/kiv-logo.svg`} alt="FAV" /><img src={`${BASE}img/kiv-department.svg`} alt={tr('Katedra informatiky a výpočetní techniky', 'Department of Computer Science and Engineering')} /></span></A>
-              <A href="https://fav.zcu.cz/"><img src={`${BASE}img/fav-logo.svg`} alt="FAV ZČU" /></A>
+              <A href="https://fav.zcu.cz/"><img src={`${BASE}img/fav-logo.svg`} alt={tr('Fakulta aplikovaných věd ZČU', 'Faculty of Applied Sciences, University of West Bohemia')} /></A>
             </div>
           </>
         )}

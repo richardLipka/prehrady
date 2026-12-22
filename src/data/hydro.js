@@ -3,6 +3,7 @@
 // 20 × 20 km, denní průtoky po stanicích.
 import proj4 from 'proj4';
 import '../core/crs.js';
+import { t as tr, fail } from '../core/i18n.js';
 
 proj4.defs('EPSG:32633', '+proj=utm +zone=33 +datum=WGS84 +units=m +no_defs');
 const toUtm = proj4('EPSG:5514', 'EPSG:32633');
@@ -69,7 +70,7 @@ export async function loadDaily(stationId, y0 = 1991, y1 = 2020) {
   if (!idx || idx.has(stationId)) {
     try { return await loader(`${base}data/prutoky/${stationId}.json`); } catch (e) { if (!DEV) throw e; }
   }
-  if (!DEV) throw new Error('ČHMÚ pro tuto stanici nezveřejňuje denní průtoky – zvolte jinou analogovou stanici.');
+  if (!DEV) throw fail(() => tr('ČHMÚ pro tuto stanici nezveřejňuje denní průtoky – zvolte jinou analogovou stanici.', 'ČHMÚ does not publish daily flows for this station – choose another analogue station.'));
   const start = `${y0}-01-01`;
   const days = Math.round((Date.UTC(y1, 11, 31) - Date.UTC(y0, 0, 1)) / 864e5) + 1;
   const q = new Array(days).fill(null);
@@ -86,7 +87,7 @@ export async function loadDaily(stationId, y0 = 1991, y1 = 2020) {
       }
     } catch { /* rok chybí */ }
   }));
-  if (!got) throw new Error('ČHMÚ pro tuto stanici nemá denní průtoky.');
+  if (!got) throw fail(() => tr('ČHMÚ pro tuto stanici nemá denní průtoky.', 'ČHMÚ has no daily flows for this station.'));
   return { id: stationId, start, q };
 }
 

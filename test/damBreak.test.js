@@ -4,7 +4,7 @@ import { Grid } from '../src/core/grid.js';
 import { computeReservoir } from '../src/core/reservoir.js';
 import { rasterizePolyline, stationing } from '../src/core/rasterize.js';
 import { drainage } from '../src/core/valley.js';
-import { setupDamBreak, settleShore } from '../src/core/damBreak.js';
+import { setupDamBreak, settleShore, departures, modelArea } from '../src/core/damBreak.js';
 
 // Údolí jako v reservoir.test.js: z = 100 + 0,01·y + 0,1·|x|, tok teče k jihu (−y).
 // U existující hráze je v DMR celé sypané těleso: osa y = 3, koruna 112 m široká 6 m,
@@ -189,4 +189,49 @@ test('navržená hráz (těleso v DMR není): průlom jen v ose jako dřív', as
     const j = r.grid.indexOf(...sb.grid.center(i));
     assert.ok(j >= 0 && r.levels[j] <= LEVEL);
   }
+});
+
+/** Výpočet do času t; hloubky a odteklá voda se berou jen ze zobrazené oblasti. */
+async function flood(dem, r, o, t) {
+  const sb = await setupDamBreak(dem, r, { ...opt, mode: 'instant', ...o }), s = sb.solver;
+  while (s.t < t) s.step(Math.min(10, t - s.t + 1e-6));
+  let V = 0;
+  for (const h of sb.view.cut(s.h)) V += h * sb.view.grid.cellArea;
+  return { sb, grid: sb.view.grid, hmax: sb.view.cut(s.hmax), arrival: sb.view.cut(s.arrival), left: departures(sb), lost: sb.initialVolume - V };
+}
+
+test('zobrazená oblast: dosah od hráze a celá nádrž; velká oblast dostane hrubší síť', () => {
+  assert.deepEqual(modelArea([0, 0], [-200, -100, 300, 9000], 5, 20), { bbox: [-5100, -5100, 5100, 9100], res: 20 });
+  assert.deepEqual([12, 24, 60].map((km) => modelArea([0, 0], [0, 0, 0, 0], km, 20).res), [20, 20, 80]);
+});
+
+test('mez dosahu není hráz: hloubky před ní jsou stejné jako při dvojnásobném dosahu', async () => {
+  const r = await existingReservoir();
+  const [near, far] = [await flood(existingDem, r, { downstreamKm: 0.5 }, 1200), await flood(existingDem, r, { downstreamKm: 1 }, 1200)];
+  let wet = 0;
+  for (let i = 0; i < near.hmax.length; i++) {
+    const [x, y] = near.grid.center(i), k = far.grid.indexOf(x, y);
+    assert.ok(k >= 0);
+    assert.ok(Math.abs(near.hmax[i] - far.hmax[k]) < 0.01, `${x}, ${y}: ${near.hmax[i]} a ${far.hmax[k]} m`);
+    if (near.hmax[i] > 0.1 && y < -550) wet++;
+  }
+  assert.ok(wet > 3, 'vlna došla až k mezi');
+  // skrytý kus údolí za mezí ve výsledcích není
+  assert.ok(near.grid.ymin >= AXIS_Y - 620 && near.grid.ymin <= AXIS_Y - 600, `${near.grid.ymin}`);
+  assert.ok(near.sb.grid.ymin <= near.grid.ymin - 2000, `${near.sb.grid.ymin}`);
+  // voda za mezí zmizí z oblasti a výsledek řekne, kdy a kolik
+  const { width: W, height: H } = near.grid, rim = near.arrival.filter((t, i) => t > 0 && (i % W === 0 || i % W === W - 1 || i < W || i >= W * (H - 1)));
+  assert.equal(near.left.limit.t, Math.min(...rim));
+  assert.ok(near.left.limit.volume > 0.3 * near.sb.initialVolume, JSON.stringify(near.left));
+  assert.ok(Math.abs(near.left.limit.volume / near.lost - 1) < 1e-9);
+  assert.equal(near.left.border, null);
+  assert.ok(far.left.limit.t > near.left.limit.t);
+});
+
+test('údolí přes státní hranici: voda za ni odteče a výsledek to řekne', async () => {
+  const r = await existingReservoir(), dem = demOf((x, y) => (y < -400 ? NaN : withBody(x, y)));
+  const { left, lost, sb } = await flood(dem, r, { downstreamKm: 1 }, 1200);
+  assert.equal(left.limit, null);
+  assert.ok(left.border.t > 0 && left.border.t < 600 && left.border.volume > 0.3 * sb.initialVolume, JSON.stringify(left));
+  assert.ok(Math.abs(left.border.volume / lost - 1) < 1e-3, `${left.border.volume} a ${lost}`);
 });

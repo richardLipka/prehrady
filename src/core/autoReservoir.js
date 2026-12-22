@@ -3,7 +3,7 @@
 // zhrubne rozlišení (2 → 5 → 10 → 20 m). Do paměti se tak nikdy nenačítá celá ČR.
 
 import { computeReservoir } from './reservoir.js';
-import { t as tr, locale } from './i18n.js';
+import { t as tr, num, fail } from './i18n.js';
 
 /**
  * @param {import('../data/demProvider.js').DemProvider} dem
@@ -33,11 +33,12 @@ export async function computeReservoirAuto(dem, damLine, opt = {}) {
       const next = { 2: 5, 5: 10, 10: 20, 20: 40 }[res];
       if (!next) break;
       res = next;
-      log.push(`oblast ${(cells / 1e6).toFixed(1)} M buněk > limit, rozlišení → ${res} m`);
+      log.push(tr(`oblast ${num(cells / 1e6, 1)} mil. buněk > limit, rozlišení → ${res} m`, `area ${num(cells / 1e6, 1)} M cells > limit, resolution → ${res} m`));
       continue;
     }
-    opt.onStatus?.(`DMR ${res} m, ${tr('oblast', 'area')} ${((bbox[2] - bbox[0]) / 1000).toFixed(1)} × ${((bbox[3] - bbox[1]) / 1000).toFixed(1)} km`);
-    const grid = await dem.getGrid(bbox, res, (d, t) => opt.onStatus?.(`stahuji DMR ${d}/${t}`));
+    const size = `${num((bbox[2] - bbox[0]) / 1000, 1)} × ${num((bbox[3] - bbox[1]) / 1000, 1)} km`;
+    opt.onStatus?.(tr(`DMR ${res} m, oblast ${size}`, `DEM ${res} m, area ${size}`));
+    const grid = await dem.getGrid(bbox, res, (d, t) => opt.onStatus?.(`${tr('stahuji DMR', 'downloading the DEM')} ${d}/${t}`));
     opt.onStatus?.(tr('počítám zátopu…', 'computing the flood…'));
     const r = computeReservoir(grid, damLine, opt);
     const e = r.edge.sides;
@@ -54,11 +55,12 @@ export async function computeReservoirAuto(dem, damLine, opt = {}) {
     if (grow.S) bbox[1] -= h; if (grow.N) bbox[3] += h;
     // nepouštět se za hranice dat ČR (extent DMR)
     bbox = [Math.max(bbox[0], -905000), Math.max(bbox[1], -1228000), Math.min(bbox[2], -431000), Math.min(bbox[3], -935000)];
-    log.push(`zátopa narazila na okraj (${Object.keys(grow).filter((k) => grow[k]).join(',')}) → zvětšuji oblast`);
+    const hit = Object.keys(grow).filter((k) => grow[k]).join(',');
+    log.push(tr(`zátopa narazila na okraj (${hit}) → zvětšuji oblast`, `the flood reached the edge (${hit}) → enlarging the area`));
     if (bbox.join() === before || iter === 11) {
       r.log = log; r.complete = false;
       return r;
     }
   }
-  throw new Error(tr('Nádrž je příliš velká pro zvolený paměťový limit.', 'The reservoir is too large for the chosen memory limit.'));
+  throw fail(() => tr('Nádrž je příliš velká pro zvolený paměťový limit.', 'The reservoir is too large for the chosen memory limit.'));
 }

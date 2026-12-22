@@ -7,6 +7,7 @@
 // a do paměti se načítá jen okolí řešené nádrže, nikdy celá ČR.
 
 import { Grid } from '../core/grid.js';
+import { t as tr, fail } from '../core/i18n.js';
 import { cachedTile, tileCacheAvailable, roundHeight } from './tileCache.js';
 
 export const TILE = 1000; // px na hranu dlaždice
@@ -70,13 +71,13 @@ export async function fetchWithRetry(url, { tries = 4, delay = 500, timeout = 90
     try {
       const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeout) : undefined;
       resp = await fetchFn(url, signal ? { signal } : undefined);
-    } catch (e) { last = new Error(`DMR: služba ČÚZK nedostupná (${e.message})`); continue; }
+    } catch (e) { last = fail(() => tr(`DMR: služba ČÚZK nedostupná (${e.message})`, `DEM: the ČÚZK service is unavailable (${e.message})`)); continue; }
     if (!resp.ok) {
-      last = new Error(`DMR: služba ČÚZK vrátila ${resp.status}`);
+      last = fail(() => tr(`DMR: služba ČÚZK vrátila ${resp.status}`, `DEM: the ČÚZK service returned ${resp.status}`));
       if (resp.status < 500 && resp.status !== 429) break;
       continue;
     }
-    try { return await read(resp); } catch (e) { last = new Error(`DMR: přenos z ČÚZK přerušen (${e.message})`); }
+    try { return await read(resp); } catch (e) { last = fail(() => tr(`DMR: přenos z ČÚZK přerušen (${e.message})`, `DEM: the transfer from ČÚZK was interrupted (${e.message})`)); }
   }
   throw last;
 }

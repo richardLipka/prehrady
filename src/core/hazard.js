@@ -9,7 +9,7 @@
 // Obálky v čase: max(h·v) a max(h) nevznikají nutně současně, třída z obálek je proto
 // konzervativní (horní odhad), jak se u map ohrožení z výsledků modelů běžně postupuje.
 
-import { t as tr, locale } from './i18n.js';
+import { t as tr } from './i18n.js';
 /** Mezní hodnoty tříd H1–H5 (H6 je vše nad H5): [D·V m²/s, D m, V m/s]. */
 export const AIDR_LIMITS = [
   [0.3, 0.3, 2.0],

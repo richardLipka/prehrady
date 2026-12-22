@@ -12,6 +12,7 @@
 // čas posledního použití a velikost; po zápisu se nejdéle nepoužité záznamy mažou,
 // dokud součet nepřekročí strop. Hlavní vlákno i worker sdílejí jednu cache – mazání
 // se serializuje přes Web Locks.
+import { t as tr, fail } from '../core/i18n.js';
 
 const CACHE = 'dem-v3';
 const OLD_CACHES = ['dem-tiles-v1', 'dem-v2'];
@@ -59,7 +60,7 @@ export function encodeHeights(data, w) {
 
 export function decodeHeights(bytes) {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (dv.getUint32(0, true) !== MAGIC) throw new Error('neznámý formát dlaždice');
+  if (dv.getUint32(0, true) !== MAGIC) throw fail(() => tr('neznámý formát dlaždice', 'unknown tile format'));
   const n = dv.getUint32(4, true), w = dv.getUint32(8, true);
   const q = new Int32Array(n);
   const out = new Float32Array(n);
@@ -121,14 +122,14 @@ export async function cachedTile(url, w, download) {
     const bytes = await compress(encodeHeights(data, w));
     await cache.put(url, entry(bytes, w));
     scheduleEvict();
-  } catch (e) { console.warn('DMR: dlaždici nelze uložit do mezipaměti', e); }
+  } catch (e) { console.warn(tr('DMR: dlaždici nelze uložit do mezipaměti', 'DEM: the tile cannot be cached'), e); }
   return data;
 }
 
 let evictTimer = null;
 function scheduleEvict() {
   clearTimeout(evictTimer);
-  evictTimer = setTimeout(() => evict().catch((e) => console.warn('DMR: úklid mezipaměti selhal', e)), 2000);
+  evictTimer = setTimeout(() => evict().catch((e) => console.warn(tr('DMR: úklid mezipaměti selhal', 'DEM: cache clean-up failed'), e)), 2000);
 }
 
 /** Smaže nejdéle nepoužité dlaždice nad strop. Vrací {count, bytes} po úklidu. */

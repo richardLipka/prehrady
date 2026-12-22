@@ -1,5 +1,6 @@
 // Pravidelná rastrová mřížka v EPSG:5514.
 // Řádek 0 je nahoře (max Y), sloupec 0 vlevo (min X). Hodnoty v Float32Array, NaN = nodata.
+import { t as tr, fail } from './i18n.js';
 
 export class Grid {
   /**
@@ -18,7 +19,7 @@ export class Grid {
     this.ymax = ymax;
     this.res = res;
     this.data = data ?? new Float32Array(width * height).fill(NaN);
-    if (this.data.length !== width * height) throw new Error('Grid: špatná délka dat');
+    if (this.data.length !== width * height) throw fail(() => tr('Mřížka: délka dat neodpovídá rozměrům.', 'Grid: the data length does not match the dimensions.'));
   }
 
   get xmax() { return this.xmin + this.width * this.res; }
@@ -59,12 +60,15 @@ export class Grid {
       ty * ((1 - tx) * g(c0, r0 + 1) + tx * g(c0 + 1, r0 + 1));
   }
 
+  /** výřez libovolného pole po buňkách mřížky (kopie) */
+  cut(a, c0, r0, w, h) {
+    const out = new a.constructor(w * h);
+    for (let r = 0; r < h; r++) { const i = (r0 + r) * this.width + c0; out.set(a.subarray(i, i + w), r * w); }
+    return out;
+  }
+
   /** výřez (sdílí parametry, kopíruje data) */
   crop(c0, r0, w, h) {
-    const out = new Float32Array(w * h);
-    for (let r = 0; r < h; r++) {
-      out.set(this.data.subarray((r0 + r) * this.width + c0, (r0 + r) * this.width + c0 + w), r * w);
-    }
-    return new Grid({ width: w, height: h, xmin: this.xmin + c0 * this.res, ymax: this.ymax - r0 * this.res, res: this.res, data: out });
+    return new Grid({ width: w, height: h, xmin: this.xmin + c0 * this.res, ymax: this.ymax - r0 * this.res, res: this.res, data: this.cut(this.data, c0, r0, w, h) });
   }
 }

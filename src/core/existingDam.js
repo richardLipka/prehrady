@@ -14,9 +14,9 @@ import { a05Reference, normalLevel } from './a05.js';
 import { shapeFields, fitBathymetry, fitBathymetry2, fitBathymetry3, riverShape, valleyShape, drainShape } from './bathymetry.js';
 import { valleyCrossing, CREST_WIDTH, FACE_SLOPE, VALLEY_RES } from './valley.js';
 import { pickWaterBody, damFromWaterBody, touchingBodies, MIN_DAM_DROP, sameName, ringArea } from './damFromWater.js';
-import { t as tr, locale } from './i18n.js';
+import { t as tr, num, fail } from './i18n.js';
 
-const f2 = (v, d = 2) => v.toLocaleString(locale(), { minimumFractionDigits: d, maximumFractionDigits: d });
+const f2 = (v, d = 2) => num(v, d);
 
 /** Linie hráze: blízká a dlouhá (hráz, ne jez pod ní). */
 export function pickDamLine(fc, x, y, name) {
@@ -176,7 +176,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
   const vq = o.vector ?? queryLayer;
   let A05 = a05Reference(n);
   let ref = A05.ref;
-  if (!ref) throw new Error(tr('U nádrže chybí kóty nebo objemy v DIBAVOD A05.', 'The reservoir has no levels or volumes in DIBAVOD A05.'));
+  if (!ref) throw fail(() => tr('U nádrže chybí kóty nebo objemy v DIBAVOD A05.', 'The reservoir has no levels or volumes in DIBAVOD A05.'));
 
   // 1. osa hráze
   let line = o.damLine, axis = line, derived = false;
@@ -221,7 +221,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
           est = q.est; g0 = q.g; rings = rr; also = [own];
         }
       }
-      if (!est) throw new Error(tr('Hráz nebyla v ZABAGED nalezena ani odvozena z vodní plochy – nakreslete osu ručně.', 'The dam was neither found in ZABAGED nor derived from the water body – draw the axis manually.'));
+      if (!est) throw fail(() => tr('Hráz nebyla v ZABAGED nalezena ani odvozena z vodní plochy – nakreslete osu ručně.', 'The dam was neither found in ZABAGED nor derived from the water body – draw the axis manually.'));
       axis = est.line; derived = { rings, also, zs: est.zs, seed: pondSeed(g0, rings, est) };
       warnings.push(tr(`Hráz v ZABAGED chybí – osa odvozena z břehu vodní plochy a DMR (${Math.round(est.length)} m, terén za hrází o ${f2(est.drop, 1)} m níž než hladina). Zkontrolujte ji v mapě.`, `Dam missing in ZABAGED – axis derived from the water body shore and DEM (${Math.round(est.length)} m, terrain behind the dam ${f2(est.drop, 1)} m below the water level). Check it on the map.`));
     }
@@ -302,7 +302,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
     const score = sd * 20 + (mean < lo ? lo - mean : mean > hi ? mean - hi : 0);
     if (score < best) { best = score; seedXY = q; zs = mean; }
   }
-  if (!seedXY) throw new Error(tr('Hladinu nádrže se v DMR nepodařilo najít.', 'The reservoir water level could not be found in the DEM.'));
+  if (!seedXY) throw fail(() => tr('Hladinu nádrže se v DMR nepodařilo najít.', 'The reservoir water level could not be found in the DEM.'));
   // DMR na vodní ploše není plochý (šum, bloky skenování s různou hladinou, obnažený břeh) –
   // viz waterLevel.js. Plná nádrž: polygon vodní plochy ZABAGED se zarovná na medián DMR
   // (nahoru i dolů). Nádrž snímkovaná za snížené hladiny (břehová izočára polygonu leží
@@ -545,7 +545,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
     if (c < c0) c0 = c; if (c > c1) c1 = c; if (r < rr0) rr0 = r; if (r > rr1) rr1 = r;
     nMask++; zw.push(z1[i]);
   }
-  if (!nMask) throw new Error(tr('V DMR nebyla nalezena vodní hladina nádrže.', 'No reservoir water surface was found in the DEM.'));
+  if (!nMask) throw fail(() => tr('V DMR nebyla nalezena vodní hladina nádrže.', 'No reservoir water surface was found in the DEM.'));
   // hladina z masky jen bez zarovnání (zarovnaná voda leží přesně na zs)
   zw.sort((p, q) => p - q);
   if (!flat) zs = Math.round(zw[Math.floor(zw.length / 2)] * 100) / 100;
@@ -594,7 +594,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
   }
 
   let Dd = zBed != null ? zs - zBed : null;
-  if (Dd != null && Dd < 1) { warnings.push(tr(`Výška hráze (${n.vyska_hraze} m) neodpovídá DMR – hloubka u hráze dopočtena z objemu.`, `The dam height (${n.vyska_hraze} m) does not match the DEM – depth at the dam derived from the volume.`)); Dd = null; }
+  if (Dd != null && Dd < 1) { warnings.push(tr(`Výška hráze (${f2(n.vyska_hraze, 1)} m) neodpovídá DMR – hloubka u hráze dopočtena z objemu.`, `The dam height (${f2(n.vyska_hraze, 1)} m) does not match the DEM – depth at the dam derived from the volume.`)); Dd = null; }
 
   // 4. tvar dna a kalibrace na objem při referenční hladině
   st(tr('kalibruji tvar dna na objem nádrže…', 'calibrating the bed shape to the reservoir volume…'));
@@ -660,7 +660,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
       Vflat = vDmr(ref.level);
     }
   }
-  if (ref.level > r1.maxLevel + 0.05) warnings.push(tr(`Referenční hladina ${ref.level} m n. m. je nad maximem bez přelivu v DMR (${f2(r1.maxLevel, 2)}) – kalibrace je nejistá.`, `The reference level ${ref.level} m a.s.l. is above the DEM maximum without overflow (${f2(r1.maxLevel, 2)}) – the calibration is uncertain.`));
+  if (ref.level > r1.maxLevel + 0.05) warnings.push(tr(`Referenční hladina ${f2(ref.level, 2)} m n. m. je nad maximem bez přelivu v DMR (${f2(r1.maxLevel, 2)}) – kalibrace je nejistá.`, `The reference level ${f2(ref.level, 2)} m a.s.l. is above the DEM maximum without overflow (${f2(r1.maxLevel, 2)}) – the calibration is uncertain.`));
   // objem při hladině L pro dané hloubky: DMR nad hladinou (r1) + vyhloubené dno
   const volumeAt = (L) => {
     const base = L <= r1.curve.h[0] ? 0 : atLevel(r1.curve, Math.min(L, r1.maxLevel)).volume;

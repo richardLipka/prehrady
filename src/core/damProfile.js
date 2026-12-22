@@ -2,7 +2,7 @@
 // Čistá funkce bez DOM – vstupem jsou body osy v EPSG:5514 a výšky navzorkované z DMR.
 
 import { samplePolyline } from './rasterize.js';
-import { t as tr, locale } from './i18n.js';
+import { t as tr, num } from './i18n.js';
 
 /**
  * Body pro vzorkování profilu: krok volí tak, aby profil měl nejvýš maxPts bodů.
@@ -22,7 +22,7 @@ export function profilePoints(line, res, maxPts = 1500) {
   return pts;
 }
 
-const f = (v, d = 1) => v.toLocaleString(locale(), { minimumFractionDigits: d, maximumFractionDigits: d });
+const f = (v, d = 1) => num(v, d);
 const segLen = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
 function segmentsIntersect(a, b, c, d) {

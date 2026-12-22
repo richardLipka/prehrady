@@ -6,8 +6,8 @@
 // druhem (škola, hasičská zbrojnice, zdravotnické zařízení…) se přiřadí k budově RÚIAN, ve které
 // leží jejich těžiště; samostatně se sledují jen ty, pro které budova RÚIAN chybí.
 import { fillPolygon } from './rasterize.js';
-import { useName, OBYTNE } from './impacts.js';
-import { t as tr } from './i18n.js';
+import { OBYTNE } from './impacts.js';
+import { buildingKind, buildingUse } from './codeLists.js';
 
 const polysOf = (g) => (!g ? [] : g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : []);
 
@@ -78,7 +78,7 @@ export function addFeatures(T, { bud, obce, zab }) {
     if (!cells.length) continue;
     const it = {
       id, src: 'RÚIAN', polys, cells, x, y,
-      use: p.zpusobvyuzitikod ?? null, useName: useName(p.zpusobvyuzitikod) ?? tr('budova', 'building'),
+      use: p.zpusobvyuzitikod ?? null,
       cp: p.cisladomovni ?? null, byty: p.pocetbytu ?? null, obytna: OBYTNE.has(p.zpusobvyuzitikod),
       kind: null, name: null, obec: null, feature: f, vyznamna: VYZNAMNE_RUIAN.has(p.zpusobvyuzitikod),
     };
@@ -102,7 +102,7 @@ export function addFeatures(T, { bud, obce, zab }) {
     if (host) { host.kind = p.druhbud ?? null; host.name = p.jmeno ?? null; host.vyznamna ||= VYZNAMNE.test(p.druhbud ?? ''); continue; }
     const cells = cellsOf(polys);
     if (!cells.length) continue;
-    T.items.push({ id, src: 'ZABAGED', polys, cells, x, y, use: null, useName: p.druhbud ?? tr('budova', 'building'), kind: p.druhbud ?? null, name: p.jmeno ?? null, obec: null, obytna: false, vyznamna: VYZNAMNE.test(p.druhbud ?? ''), feature: f });
+    T.items.push({ id, src: 'ZABAGED', polys, cells, x, y, use: null, kind: p.druhbud ?? null, name: p.jmeno ?? null, obec: null, obytna: false, vyznamna: VYZNAMNE.test(p.druhbud ?? ''), feature: f });
   }
   // obec podle těžiště (i u dřívějších objektů – obec mohla přibýt s novou dlaždicí)
   const obecPolys = T.obce.features.map((f) => ({ nazev: f.properties?.nazev, polys: polysOf(f.geometry) }));
@@ -137,6 +137,9 @@ export function refreshTracker(T, hmax, first, h, t) {
   T.tNow = t;
 }
 
+/** Druh objektu v jazyce rozhraní: podle ZABAGED (škola, kostel…), jinak využití podle RÚIAN. */
+export const objectType = (it) => (it.kind ? buildingKind(it.kind) : buildingUse(it.use));
+
 /** Současná hloubka všech objektů pro libovolné pole hloubek (přehrávání). */
 export function depthsAt(T, h, out = new Float32Array(T.items.length)) {
   for (let j = 0; j < T.items.length; j++) {
@@ -165,7 +168,7 @@ export function affectedList(T, now = T.now, t = null, minDepth = 0.05) {
   T.items.forEach((it, j) => {
     if (!(T.maxD[j] > minDepth) || (t != null && !(T.first[j] <= t + 1e-6))) return;
     out.push({
-      j, id: it.id, src: it.src, typ: it.kind ?? it.useName, name: it.name, cp: it.cp, obec: it.obec,
+      j, id: it.id, src: it.src, typ: objectType(it), name: it.name, cp: it.cp, obec: it.obec,
       t: T.first[j] === T.first[j] ? T.first[j] : null, maxD: T.maxD[j], now: now[j],
       obytna: it.obytna, vyznamna: !!it.vyznamna, byty: it.byty, x: it.x, y: it.y,
     });

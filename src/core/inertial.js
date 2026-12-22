@@ -19,6 +19,8 @@
 //
 // Výpočet běží jen v "aktivní" obálce mokrých buněk, takže na začátku je velmi rychlý.
 
+import { openEdges, NO_DATA } from './openEdges.js';
+
 const g = 9.81;
 /** (2/3)^1,5 – kritický průtok √g·(2/3·E)^1,5 při energetické výšce E jako násobek √g·E^1,5. */
 const CRIT = (2 / 3) ** 1.5;
@@ -56,18 +58,19 @@ function capFlow(q, hf, S0, n2) {
 export class InertialSolver {
   /**
    * @param {object} o
-   * @param {Float32Array} o.z výšky terénu (NaN = mimo oblast, chová se jako stěna)
+   * @param {Float32Array} o.z výšky terénu (NaN = bez dat, za státní hranicí)
    * @param {number} o.width
    * @param {number} o.height
    * @param {number} o.dx velikost buňky [m]
    * @param {number|Float32Array} [o.manning=0.05] Manningův součinitel drsnosti
    * @param {Float32Array} [o.h] počáteční hloubky
-   * @param {'open'|'closed'} [o.boundary='open']
+   * @param {'open'|'closed'} [o.boundary='open'] open = voda odtéká přes kraj sítě a tam, kudy
+   *   údolí vede do buněk bez dat (openEdges.js); closed = kraj i buňky bez dat jsou stěna
    */
   constructor(o) {
     this.W = o.width; this.H = o.height; this.dx = o.dx;
     const N = this.W * this.H;
-    this.z = Float32Array.from(o.z, (v) => (Number.isNaN(v) ? 1e6 : v));
+    this.z = Float32Array.from(o.z, (v) => (Number.isNaN(v) ? NO_DATA : v));
     this.h = o.h ? Float32Array.from(o.h, (v) => (v > 0 ? v : 0)) : new Float32Array(N);
     this.qx = new Float32Array((this.W + 1) * this.H);
     this.qy = new Float32Array(this.W * (this.H + 1));
@@ -91,7 +94,9 @@ export class InertialSolver {
     this.wetTime = new Float32Array(N); // doba zaplavení nad arrivalDepth [s]
     this.vDepth = o.vDepth ?? 0.05;     // pod touto hloubkou se rychlost nehodnotí (tenký film)
     this.vCap = o.vCap ?? 20;           // horní mez rychlosti (numerické špičky na čele vlny)
+    this.edges = this.boundary === 'open' ? openEdges(this.z, this.h, this.W, this.H, this.dx) : { x: [], y: [], border: [] };
     this.outflowVolume = 0; this.massError = 0;
+    this.beyond = new Map(); // voda za státní hranicí: buňka bez dat → kolik do ní nateklo [m³]
     this.breaches = []; this.sources = [];
     this.waveSpeed = 0; // max(v + √(g·h)) v hluboké vodě v minulém kroku [m/s]
     let hm = 0;
@@ -165,26 +170,16 @@ export class InertialSolver {
     const [c0, c1, r0, r1] = this.act;
     if (c1 < c0) { this.t += dt; return dt; }
     const n2 = this.n2, n2c = this.n2c;
-    const S0 = 1e-3;
-    // volný odtok okrajem: rovnoměrné proudění při sklonu S0, nejvýš kritický průtok
-    const qEdge = (cell) => {
-      const hc = h[cell];
-      if (!(hc > hmin)) return 0;
-      return Math.min(hc ** (5 / 3) * Math.sqrt(S0) / Math.sqrt(n2 ? n2[cell] : n2c), CRIT * Math.sqrt(g * hc) * hc);
-    };
     // --- průtoky ve směru x (hrana i mezi sloupci i-1 a i)
     for (let r = r0; r <= r1; r++) {
       const row = r * W, frow = r * (W + 1);
       for (let i = c0; i <= c1 + 1; i++) {
         const f = frow + i;
-        if (i === 0 || i === W) { // okraj oblasti
-          if (this.boundary === 'open') qx[f] = i === 0 ? -qEdge(row) : qEdge(row + W - 1);
-          continue;
-        }
+        if (i === 0 || i === W) continue; // kraj sítě, viz volné okraje
         const a = row + i - 1, b = a + 1;
         const za = z[a], zb = z[b], ea = za + h[a], eb = zb + h[b];
         const hf = (ea > eb ? ea : eb) - (za > zb ? za : zb);
-        if (hf <= hmin) { qx[f] = 0; continue; }
+        if (hf <= hmin) { if (za < NO_DATA && zb < NO_DATA) qx[f] = 0; continue; }
         const q0 = qx[f];
         const qa = theta * q0 + 0.5 * (1 - theta) * (qx[f - 1] + qx[f + 1]);
         const nn = n2 ? 0.5 * (n2[a] + n2[b]) : n2c;
@@ -200,14 +195,11 @@ export class InertialSolver {
       const frow = j * W;
       for (let c = c0; c <= c1; c++) {
         const f = frow + c;
-        if (j === 0 || j === H) {
-          if (this.boundary === 'open') qy[f] = j === 0 ? -qEdge(c) : qEdge((H - 1) * W + c);
-          continue;
-        }
+        if (j === 0 || j === H) continue;
         const a = (j - 1) * W + c, b = a + W;
         const za = z[a], zb = z[b], ea = za + h[a], eb = zb + h[b];
         const hf = (ea > eb ? ea : eb) - (za > zb ? za : zb);
-        if (hf <= hmin) { qy[f] = 0; continue; }
+        if (hf <= hmin) { if (za < NO_DATA && zb < NO_DATA) qy[f] = 0; continue; }
         const q0 = qy[f];
         const qa = theta * q0 + 0.5 * (1 - theta) * (qy[f - W] + qy[f + W]);
         const nn = n2 ? 0.5 * (n2[a] + n2[b]) : n2c;
@@ -216,6 +208,13 @@ export class InertialSolver {
         if (!(h[q > 0 ? a : b] > DRY)) { qy[f] = 0; continue; }
         const slope = fromRest[a] | fromRest[b] ? 0 : (q > 0 ? za - zb : zb - za) / dx;
         qy[f] = capFlow(q, hf, slope, nn);
+      }
+    }
+    // --- volné okraje: rovnoměrné proudění se sklonem údolí, nejvýš Fr = 1
+    for (const [q, list] of [[qx, this.edges.x], [qy, this.edges.y]]) {
+      for (const e of list) {
+        const hc = h[e.cell];
+        q[e.face] = hc > hmin ? e.dir * Math.min(Math.cbrt(hc * hc) * hc * Math.sqrt(e.slope / (n2 ? n2[e.cell] : n2c)), Math.sqrt(g * hc) * hc) : 0;
       }
     }
     // --- zdroje
@@ -245,7 +244,7 @@ export class InertialSolver {
     }
     this.waveSpeed = wave;
     // --- kontinuita
-    let hm = 0, nc0 = W, nc1 = -1, nr0 = H, nr1 = -1, out = 0;
+    let hm = 0, nc0 = W, nc1 = -1, nr0 = H, nr1 = -1, out = 0, gone = 0;
     const tArr = t + dt, ad = this.arrivalDepth;
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
@@ -253,6 +252,10 @@ export class InertialSolver {
         const fx = r * (W + 1) + c, fy = r * W + c;
         let hn = h[i] + k * (qx[fx] - qx[fx + 1] + qy[fy] - qy[fy + W]);
         if (hn < 0) { this.massError -= hn; hn = 0; }
+        if (hn > 0 && z[i] >= NO_DATA) { // za státní hranicí je voda pryč
+          this.beyond.set(i, (this.beyond.get(i) ?? 0) + hn * dx * dx);
+          gone += hn; hn = 0;
+        }
         h[i] = hn;
         if (hn > 0) {
           if (hn > hm) hm = hn;
@@ -277,7 +280,7 @@ export class InertialSolver {
     if (this.boundary === 'open') {
       for (let r = r0; r <= r1; r++) out += -qx[r * (W + 1)] + qx[r * (W + 1) + W];
       for (let c = c0; c <= c1; c++) out += -qy[c] + qy[H * W + c];
-      this.outflowVolume += out * dx * dt;
+      this.outflowVolume += out * dx * dt + gone * dx * dx;
     }
     this.hMaxActive = hm;
     // rozšíření aktivní oblasti (o 2 buňky kolem mokra + průlomy a zdroje)

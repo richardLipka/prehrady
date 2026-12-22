@@ -1,12 +1,11 @@
 // Kořen rozhraní: mapa vlevo, postupový panel vpravo, ovládání nad mapou, zápatí.
 import { useEffect, useRef, useState } from 'react';
 import { useApp, store } from '../store.js';
-import { engine, fmt } from '../engine.js';
-import { Field, Spinner } from './common.jsx';
-import { Section } from './common.jsx';
+import { engine, fmt, fmtDur } from '../engine.js';
+import { Field, Section, Spinner } from './common.jsx';
 import { DamPanel, ReservoirPanel, ImpactsPanel, FillPanel, BreakPanel } from './panels.jsx';
 import { About } from './About.jsx';
-import { t as tr } from '../../core/i18n.js';
+import { t as tr, say } from '../../core/i18n.js';
 
 const BASE = import.meta.env.BASE_URL;
 
@@ -42,9 +41,11 @@ function MapTools() {
   const probeMode = useApp((s) => s.probeMode);
   const nProbes = useApp((s) => s.nProbes);
   const open = useApp((s) => s.v3.open);
+  const wave = useApp((s) => !!s.breakInfo);
   if (open) return null;
   return (
     <div className="map-tools">
+      {wave && <button onClick={engine.showWave} title={tr('Přiblíží mapu na celé území, kam vlna dosud dotekla', 'Zooms the map to everything the wave has reached so far')}>{tr('Celá vlna', 'Whole wave')}</button>}
       <button onClick={engine.open3D} title={tr('Zobrazí aktuální výřez mapy ve 3D (terén, voda, hráz)', 'Shows the current map extent in 3D (terrain, water, dam)')}>{tr('3D pohled', '3D view')}</button>
       <button className={probeMode ? 'on' : ''} onClick={() => engine.setProbeMode(!probeMode)} title={tr('Kliknutím do mapy připnete bod s hloubkou; kliknutím na bod jej smažete', 'Click the map to pin a depth point; click a point to delete it')}>
         📍 {tr('Připínat body', 'Pin points')}
@@ -62,7 +63,7 @@ function ProbeBox() {
   return (
     <div className="probe-box" aria-live="polite">
       <b>{tr('Sonda hloubky', 'Depth probe')}</b>
-      <div dangerouslySetInnerHTML={{ __html: html }} />
+      <div dangerouslySetInnerHTML={{ __html: say(html) }} />
     </div>
   );
 }
@@ -72,8 +73,8 @@ function Legend() {
   if (!lg) return null;
   return (
     <div className="map-legend">
-      <b>{lg.title}</b>
-      {lg.stops.map(([c, t]) => <div key={t}><i style={{ background: typeof c === 'string' ? c : `rgba(${c[0]},${c[1]},${c[2]},${c[3] / 255})` }} />{t}</div>)}
+      <b>{say(lg.title)}</b>
+      {lg.stops.map(([c, t], i) => <div key={i}><i style={{ background: typeof c === 'string' ? c : `rgba(${c[0]},${c[1]},${c[2]},${c[3] / 255})` }} />{say(t)}</div>)}
     </div>
   );
 }
@@ -81,12 +82,11 @@ function Legend() {
 function Player() {
   const p = useApp((s) => s.player);
   if (!p.visible) return null;
-  const min = (t) => `${fmt(t / 60)} min`;
   return (
     <div className="player">
       <button className="play" onClick={engine.togglePlayback} title={tr('Přehrát / pozastavit (mezerník)', 'Play / pause (space)')} aria-label={p.playing ? tr('Pozastavit', 'Pause') : tr('Přehrát', 'Play')}>{p.playing ? '❚❚' : '▶'}</button>
       <input type="range" min={p.t0} max={p.t1} step="any" value={p.t} onChange={(e) => engine.seek(+e.target.value)} aria-label={tr('Čas vlny', 'Wave time')} />
-      <span className="tlabel">{min(p.t)} / {min(p.t1)}</span>
+      <span className="tlabel">{fmtDur(p.t)} / {fmtDur(p.t1)}</span>
       <Field k="speed" label="" help={tr('Rychlost přehrávání (minut simulace za sekundu)', 'Playback speed (simulated minutes per second)')}
         options={[['60', '1×', '1 min/s'], ['180', '3×', '3 min/s'], ['600', '10×', '10 min/s'], ['1800', '30×', '30 min/s']]} />
       <Field k="loop" type="checkbox" label={tr('smyčka', 'loop')} />
@@ -120,7 +120,7 @@ function View3D() {
         <div className="v3-probe">{v3.probeHtml ? <span dangerouslySetInnerHTML={{ __html: v3.probeHtml }} /> : <><b>{tr('Sonda', 'Probe')}</b> – {tr('najeďte kurzorem na terén nebo vodu.', 'hover over the terrain or water.')}</>}</div>
         <div className="v3-help">{tr('Táhnutí: otáčení · pravé tlačítko: posun · kolečko: přiblížení', 'Drag: rotate · right button: pan · wheel: zoom')}</div>
       </div>
-      <div className="v3-info">{v3.info}</div>
+      <div className="v3-info">{say(v3.info)}</div>
     </div>
   );
 }
@@ -140,7 +140,7 @@ function Panel() {
   }, [hasRes]);
   useEffect(() => { if (breakSt === 'running') setOpen((o) => ({ ...o, 5: true })); }, [breakSt]);
   const tog = (k) => setOpen((o) => ({ ...o, [k]: !o[k] }));
-  const lock = tr('Nejprve spočítejte zátopu nebo načtěte existující nádrž (krok 1).', 'First compute the flood or load an existing reservoir (step 1).');
+  const lock = tr('Další kroky se odemknou po výpočtu zátopy nebo načtení existující nádrže.', 'The next steps unlock once the flood is computed or an existing reservoir is loaded.');
   return (
     <aside className="panel">
       <header className="panel-head">
@@ -153,6 +153,7 @@ function Panel() {
       </header>
       <div className="steps">
         <Section n={1} title={isExisting ? tr('Hráz – existující nádrž', 'Dam – existing reservoir') : tr('Hráz', 'Dam')} open={open[1]} onToggle={() => tog(1)}><DamPanel /></Section>
+        {!hasRes && <p className="hint step-lock">🔒 {lock}</p>}
         <Section n={2} title={tr('Nádrž', 'Reservoir')} locked={!hasRes} lockedHint={lock} open={open[2]} onToggle={() => tog(2)}><ReservoirPanel /></Section>
         <Section n={3} title={tr('Co se zaplaví', 'What gets flooded')} locked={!hasRes} lockedHint={lock} open={open[3]} onToggle={() => tog(3)}><ImpactsPanel /></Section>
         <Section n={4} title={tr('Přítok a plnění', 'Inflow and filling')} locked={!hasRes} lockedHint={lock} open={open[4]} onToggle={() => tog(4)}><FillPanel /></Section>
@@ -195,7 +196,7 @@ function Status() {
   const st = useApp((s) => s.status);
   return (
     <div className={`status ${st.kind}`} role="status" aria-live="polite">
-      {st.kind === 'busy' && <Spinner />} {st.text}
+      {st.kind === 'busy' && <Spinner />} {say(st.text)}
     </div>
   );
 }

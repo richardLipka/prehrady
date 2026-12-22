@@ -1,5 +1,5 @@
 // Jednoduché SVG grafy bez závislostí.
-import { t as tr, locale } from '../core/i18n.js';
+import { t as tr, locale, num } from '../core/i18n.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const el = (tag, attrs = {}, text) => {
@@ -17,6 +17,9 @@ function niceTicks(min, max, n = 5) {
   for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(+v.toFixed(10));
   return out;
 }
+
+/** Popisek osy: čitelně v jazyce rozhraní (tisíce, desetinná čárka), bez zbytečných nul. */
+const tick = (v) => v.toLocaleString(locale(), { maximumFractionDigits: 3 });
 
 /**
  * Čárový graf s jednou nebo dvěma osami Y.
@@ -50,12 +53,12 @@ export function lineChart(host, o) {
   const grid = el('g', { class: 'grid' });
   for (const v of niceTicks(xmin, xmax, 5)) {
     grid.append(el('line', { x1: sx(v), x2: sx(v), y1: m.t, y2: H - m.b }));
-    grid.append(el('text', { x: sx(v), y: H - m.b + 13, 'text-anchor': 'middle' }, o.xFmt ? o.xFmt(v) : v));
+    grid.append(el('text', { x: sx(v), y: H - m.b + 13, 'text-anchor': 'middle' }, (o.xFmt ?? tick)(v)));
   }
   for (const [side, a] of Object.entries(axes)) {
     for (const v of niceTicks(a.ymin, a.ymax, 4)) {
       if (side === 'left') grid.append(el('line', { x1: m.l, x2: W - m.r, y1: a.sy(v), y2: a.sy(v) }));
-      grid.append(el('text', { x: side === 'left' ? m.l - 4 : W - m.r + 4, y: a.sy(v) + 3, 'text-anchor': side === 'left' ? 'end' : 'start', fill: a.color }, (o.yFmt ?? String)(v)));
+      grid.append(el('text', { x: side === 'left' ? m.l - 4 : W - m.r + 4, y: a.sy(v) + 3, 'text-anchor': side === 'left' ? 'end' : 'start', fill: a.color }, (o.yFmt ?? tick)(v)));
     }
   }
   svg.append(grid);
@@ -108,11 +111,11 @@ export function profileChart(host, prof, an, o = {}) {
   const g = el('g', { class: 'grid' });
   for (const v of niceTicks(0, S, 5)) {
     g.append(el('line', { x1: sx(v), x2: sx(v), y1: m.t, y2: H - m.b }));
-    g.append(el('text', { x: sx(v), y: H - m.b + 13, 'text-anchor': 'middle' }, v));
+    g.append(el('text', { x: sx(v), y: H - m.b + 13, 'text-anchor': 'middle' }, tick(v)));
   }
   for (const v of niceTicks(zlo, zhi, 4)) {
     g.append(el('line', { x1: m.l, x2: W - m.r, y1: sy(v), y2: sy(v) }));
-    g.append(el('text', { x: m.l - 4, y: sy(v) + 3, 'text-anchor': 'end' }, v));
+    g.append(el('text', { x: m.l - 4, y: sy(v) + 3, 'text-anchor': 'end' }, tick(v)));
   }
   svg.append(g);
   svg.append(el('text', { x: (m.l + W - m.r) / 2, y: H - 4, 'text-anchor': 'middle', class: 'axis-label' }, tr('staničení po ose hráze [m] · výška [m n. m.]', 'chainage along the dam axis [m] · elevation [m a.s.l.]')));
@@ -143,7 +146,7 @@ export function profileChart(host, prof, an, o = {}) {
     svg.append(el('line', { x1: m.l, x2: W - m.r, y1: sy(crest - o.freeboard), y2: sy(crest - o.freeboard), class: 'wl' }));
   }
   svg.append(el('line', { x1: m.l, x2: W - m.r, y1: sy(crest), y2: sy(crest), class: 'crest' }));
-  svg.append(el('text', { x: W - m.r - 2, y: sy(crest) - 3, 'text-anchor': 'end', class: 'lbl crest-lbl' }, `koruna ${crest.toFixed(1)}`));
+  svg.append(el('text', { x: W - m.r - 2, y: sy(crest) - 3, 'text-anchor': 'end', class: 'lbl crest-lbl' }, `${tr('koruna', 'crest')} ${num(crest, 1)}`));
   // pata
   svg.append(el('circle', { cx: sx(an.sFoot), cy: sy(an.zFoot), r: 3, class: 'foot' }));
   // lomy
@@ -153,7 +156,7 @@ export function profileChart(host, prof, an, o = {}) {
     row = x - lastX < 70 ? (row + 1) % 3 : 0; // blízké popisky odstupňujeme pod sebe
     lastX = x;
     svg.append(el('line', { x1: x, x2: x, y1: m.t, y2: H - m.b, class: 'vertex' }));
-    svg.append(el('text', { x: x + 2, y: m.t + 8 + row * 11, class: 'lbl' }, `lom ${v.i}${v.angle >= 1 ? ` · ${v.angle.toFixed(0)}°` : ''}`));
+    svg.append(el('text', { x: x + 2, y: m.t + 8 + row * 11, class: 'lbl' }, `${tr('lom', 'bend')} ${v.i}${v.angle >= 1 ? ` · ${v.angle.toFixed(0)}°` : ''}`));
   }
   // konce pod korunou
   const ends = [prof.find((p) => isFinite(p.z)), lastOk];
@@ -174,7 +177,7 @@ export function profileChart(host, prof, an, o = {}) {
     hv.setAttribute('x1', x); hv.setAttribute('x2', x); hv.setAttribute('visibility', 'visible');
     ht.setAttribute('x', x + (x > W / 2 ? -4 : 4)); ht.setAttribute('text-anchor', x > W / 2 ? 'end' : 'start');
     ht.setAttribute('visibility', 'visible');
-    ht.textContent = isFinite(p.z) ? `${p.s.toFixed(0)} m · ${tr('terén', 'terrain')} ${p.z.toFixed(1)} · ${tr('hráz', 'dam')} ${Math.max(0, crest - p.z).toFixed(1)} m` : tr('bez dat', 'no data');
+    ht.textContent = isFinite(p.z) ? `${num(p.s)} m · ${tr('terén', 'terrain')} ${num(p.z, 1)} · ${tr('hráz', 'dam')} ${num(Math.max(0, crest - p.z), 1)} m` : tr('bez dat', 'no data');
     o.onHover?.(i);
   });
   const hide = () => { hv.setAttribute('visibility', 'hidden'); ht.setAttribute('visibility', 'hidden'); o.onHover?.(null); };
@@ -203,7 +206,7 @@ export function histogram(host, values, { bins = 12, xLabel = '', color = '#2a6f
     svg.append(el('rect', { x: m.l + i * bw + 1, y: H - m.b - h, width: bw - 2, height: h, fill: color }));
   });
   const g = el('g', { class: 'grid' });
-  for (let i = 0; i <= bins; i += Math.ceil(bins / 4)) g.append(el('text', { x: m.l + i * bw, y: H - m.b + 13, 'text-anchor': 'middle' }, Math.round(mn + i * w)));
+  for (let i = 0; i <= bins; i += Math.ceil(bins / 4)) g.append(el('text', { x: m.l + i * bw, y: H - m.b + 13, 'text-anchor': 'middle' }, tick(Math.round(mn + i * w))));
   g.append(el('text', { x: m.l - 4, y: m.t + 8, 'text-anchor': 'end' }, cmax));
   svg.append(g);
   svg.append(el('text', { x: (W) / 2, y: H - 4, 'text-anchor': 'middle', class: 'axis-label' }, xLabel));

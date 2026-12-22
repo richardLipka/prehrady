@@ -2,7 +2,8 @@
 // Linie se navzorkují po polovině buňky 2D sítě; úsek je nesjízdný, když hloubka překročí
 // CUT_DEPTH (0,3 m – mez bezpečnosti pro vozidla, třída H1 podle AIDR 7-3). Pro každou linii
 // se sleduje čas prvního přerušení, max. hloubka a délka zaplaveného úseku.
-import { t as tr, locale } from './i18n.js';
+import { t as tr } from './i18n.js';
+import { roadType } from './codeLists.js';
 export const CUT_DEPTH = 0.3;
 
 const linesOf = (g) => (!g ? [] : g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : []);
@@ -38,14 +39,18 @@ export function addLines(T, fc, kind, exclude = null) {
         }
       }
       if (!cells.some((i) => i >= 0)) continue;
-      const name = kind === 'silnice'
-        ? (p.silnice ? `silnice ${p.silnice}` : p.typsil_p ?? 'silnice')
-        : (p.jmeno ? `${tr('železnice', 'railway')} ${p.jmeno}` : tr('železniční trať', 'railway line'));
-      T.items.push({ id, kind, name, typ: p.typsil_p ?? null, cells: Int32Array.from(cells), pts, seg: step, line: ln });
+      T.items.push({ id, kind, label: (kind === 'silnice' ? p.silnice : p.jmeno) ?? null, typ: p.typsil_p ?? null, cells: Int32Array.from(cells), pts, seg: step, line: ln });
       added++;
     }
   }
   return added;
+}
+
+/** Název komunikace v jazyce rozhraní. */
+function lineName({ kind, label, typ }) {
+  if (kind !== 'silnice') return label ? tr(`železnice ${label}`, `railway ${label}`) : tr('železniční trať', 'railway line');
+  if (!label) return typ ? roadType(typ) : tr('silnice', 'road');
+  return /^D\d/.test(label) ? tr(`dálnice ${label}`, `motorway ${label}`) : tr(`silnice ${label}`, `road ${label}`);
 }
 
 /**
@@ -71,7 +76,7 @@ export function lineStates(T, hmax, firstCut, h = null, t = null) {
       if (h && h[i] > now) now = h[i];
     }
     if (!isFinite(first)) continue;
-    out.push({ id: it.id, kind: it.kind, name: it.name, typ: it.typ, t: first, maxD, length: len, cutNow: h ? now > CUT_DEPTH : null, item: it });
+    out.push({ id: it.id, kind: it.kind, name: lineName(it), typ: it.typ && roadType(it.typ), t: first, maxD, length: len, cutNow: h ? now > CUT_DEPTH : null, item: it });
   }
   return out.sort((a, b) => a.t - b.t);
 }

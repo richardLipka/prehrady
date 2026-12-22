@@ -120,6 +120,46 @@ test('2D inertial: bystřinné koryto se ustálí a nekmitá', () => {
   }
 });
 
+test('2D inertial: volný okraj vodu nevzdouvá, odtéká se sklonem údolí', () => {
+  const W = 100, dx = 10, n = 0.045, q0 = 7;
+  for (const S of [0.01, 0.03]) { // říční a bystřinné proudění
+    const { s, h } = channel(Float32Array.from({ length: W }, (_, i) => (i ? (W - i) * dx * S : NaN)), new Float32Array(W), { dx, manning: n });
+    s.addSource(W + 1, () => q0 * dx);
+    while (s.t < 1500) s.step();
+    const hn = Math.max((q0 * n / Math.sqrt(S)) ** 0.6, (q0 / Math.sqrt(9.81)) ** (2 / 3)); // rovnoměrné proudění, nejvýš Fr = 1
+    for (const i of [W - 1, W - 2, W - 5, W - 30]) assert.ok(Math.abs(h[i] / hn - 1) < 0.05, `sklon ${S}, ${W - i} buněk od okraje: ${h[i].toFixed(2)} m, rovnoměrné proudění ${hn.toFixed(2)} m`);
+  }
+});
+
+/** Údolí k východu (spád 1 %, svahy 10 %), řeka v řádku 10; kde je abroad(c, r), výšky chybí. */
+function valleyAtBorder(abroad, o) {
+  const W = 120, H = 21, dx = 20, z = new Float32Array(W * H), h = new Float32Array(W * H);
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    const i = r * W + c;
+    z[i] = abroad(c, r) ? NaN : 100 - 0.01 * c * dx + 0.1 * Math.abs(r - 10) * dx;
+    if (c < 20) h[i] = Math.max(0, 108 - z[i]) || 0;
+  }
+  const s = new InertialSolver({ z, h, width: W, height: H, dx, ...o }), V0 = s.totalVolume();
+  while (s.t < 3600) s.step();
+  let beyond = 0;
+  for (const V of s.beyond.values()) beyond += V;
+  assert.ok(Math.abs(V0 - s.totalVolume() - s.outflowVolume) < 1e-5 * V0, `bilance ${V0} = ${s.totalVolume()} + ${s.outflowVolume}`);
+  return { left: s.totalVolume() / V0, beyond: beyond / V0, deep: Math.max(...[60, 65, 69].map((c) => s.hmax[10 * W + c])) };
+}
+
+test('2D inertial: státní hranice není hráz – údolím, které vede přes ni, voda odteče', () => {
+  const open = valleyAtBorder((c) => c >= 70), wall = valleyAtBorder((c) => c >= 70, { boundary: 'closed' });
+  assert.ok(open.beyond > 0.8 && open.left < 0.2, JSON.stringify(open));
+  assert.ok(wall.beyond === 0 && wall.left > 0.9999, JSON.stringify(wall));
+  assert.ok(open.deep < 0.7 * wall.deep, `hloubka u hranice ${open.deep.toFixed(1)} m, u stěny ${wall.deep.toFixed(1)} m`);
+});
+
+test('2D inertial: řeka podél státní hranice zůstává v údolí, chybí jen protější svah', () => {
+  const along = valleyAtBorder((c, r) => r > 11 && c > 30);
+  assert.equal(along.beyond, 0);
+  assert.ok(along.left < 0.2, JSON.stringify(along)); // odteče údolím přes kraj sítě
+});
+
 test('Froehlich 2008 a regresní kulminace dávají řádově shodné hodnoty', () => {
   const p = froehlich2008({ volume: 10e6, height: 25 });
   assert.ok(p.avgWidth > 50 && p.avgWidth < 200, `B=${p.avgWidth}`);

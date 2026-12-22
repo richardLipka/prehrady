@@ -1,9 +1,12 @@
 // Literatura použitá v modelu: jediný zdroj pro dialog „O aplikaci“ i docs/01-reserse.md
 // (tools/gen-literatura.mjs). DOI ověřena v Crossref.
 
-/** [autoři (rok), název, zdroj, odkaz – DOI nebo URL] */
+/**
+ * [autoři (rok), název, zdroj, odkaz – DOI nebo URL]. Údaj, který se v angličtině liší, je dvojice
+ * [česky, anglicky]; české dílo má v anglickém seznamu za původním názvem překlad v [ ].
+ */
 export const LITERATURE = [
-  ['Zátopa, terén a vizualizace', [
+  [['Zátopa, terén a vizualizace', 'Flooding, terrain and visualisation'], [
     ['Barnes R., Lehman C., Mulla D. (2014)', 'Priority-flood: An optimal depression-filling and watershed-labeling algorithm for digital elevation models', 'Computers & Geosciences 62, 117–127', '10.1016/j.cageo.2013.04.024'],
     ['Wang L., Liu H. (2006)', 'An efficient method for identifying and filling surface depressions in digital elevation models for hydrologic analysis and modelling', 'International Journal of Geographical Information Science 20(2), 193–213', '10.1080/13658810500433453'],
     ['Planchon O., Darboux F. (2002)', 'A fast, simple and versatile algorithm to fill the depressions of digital elevation models', 'Catena 46(2–3), 159–176', '10.1016/S0341-8162(01)00164-3'],
@@ -12,27 +15,27 @@ export const LITERATURE = [
     ['Lorensen W. E., Cline H. E. (1987)', 'Marching cubes: A high resolution 3D surface construction algorithm', 'ACM SIGGRAPH Computer Graphics 21(4), 163–169', '10.1145/37402.37422'],
     ['Amanatides J., Woo A. (1987)', 'A fast voxel traversal algorithm for ray tracing', 'Eurographics ’87, 3–10', null],
     ['Stocks M., Stocks R., Lu B., Cheng C., Blakers A. (2021)', 'Global atlas of closed-loop pumped hydro energy storage', 'Joule 5(1), 270–284', '10.1016/j.joule.2020.11.015'],
-    ['ČÚZK (2022)', 'ZABAGED® Výškopis – Vrstevnice, technická zpráva', 'Český úřad zeměměřický a katastrální', 'https://geoportal.cuzk.gov.cz/Dokumenty/TECHNICKA_ZPRAVA_ZABAGED-Vyskopis-Vrstevnice.pdf'],
+    ['ČÚZK (2022)', ['ZABAGED® Výškopis – Vrstevnice, technická zpráva', 'ZABAGED® Výškopis – Vrstevnice, technická zpráva [ZABAGED® Altimetry – Contour lines, technical report]'], ['Český úřad zeměměřický a katastrální', 'Czech Office for Surveying, Mapping and Cadastre'], 'https://geoportal.cuzk.gov.cz/Dokumenty/TECHNICKA_ZPRAVA_ZABAGED-Vyskopis-Vrstevnice.pdf'],
   ]],
-  ['Batymetrie a objemy nádrží', [
+  [['Batymetrie a objemy nádrží', 'Bathymetry and reservoir volumes'], [
     ['Khazaei B., Read L. K., Casali M., Sampson K. M., Yates D. N. (2022)', 'GLOBathy, the global lakes bathymetry dataset', 'Scientific Data 9, 36', '10.1038/s41597-022-01132-9'],
     ['Messager M. L., Lehner B., Grill G., Nedeva I., Schmitt O. (2016)', 'Estimating the volume and age of water stored in global lakes using a geo-statistical approach', 'Nature Communications 7, 13603', '10.1038/ncomms13603'],
     ['Lehner B. et al. (2011)', 'High-resolution mapping of the world’s reservoirs and dams for sustainable river-flow management', 'Frontiers in Ecology and the Environment 9(9), 494–502', '10.1890/100125'],
     ['Hollister J. W., Milstead W. B., Urrutia M. A. (2011)', 'Predicting maximum lake depth from surrounding topography', 'PLoS ONE 6(9), e25764', '10.1371/journal.pone.0025764'],
   ]],
-  ['Průlom hráze', [
+  [['Průlom hráze', 'Dam breach'], [
     ['Froehlich D. C. (1995)', 'Peak outflow from breached embankment dam', 'Journal of Water Resources Planning and Management 121(1), 90–97', '10.1061/(ASCE)0733-9496(1995)121:1(90)'],
     ['Froehlich D. C. (2008)', 'Embankment dam breach parameters and their uncertainties', 'Journal of Hydraulic Engineering 134(12), 1708–1721', '10.1061/(ASCE)0733-9429(2008)134:12(1708)'],
     ['Froehlich D. C. (2016)', 'Predicting peak discharge from gradually breached embankment dam', 'Journal of Hydrologic Engineering 21(11), 04016041', '10.1061/(ASCE)HE.1943-5584.0001424'],
     ['MacDonald T. C., Langridge-Monopolis J. (1984)', 'Breaching characteristics of dam failures', 'Journal of Hydraulic Engineering 110(5), 567–586', '10.1061/(ASCE)0733-9429(1984)110:5(567)'],
-    ['Webby M. G. (1996)', 'Discussion of „Peak outflow from breached embankment dam“', 'Journal of Water Resources Planning and Management 122(4), 316–317', '10.1061/(ASCE)0733-9496(1996)122:4(316)'],
+    ['Webby M. G. (1996)', ['Discussion of „Peak outflow from breached embankment dam“', 'Discussion of “Peak outflow from breached embankment dam”'], 'Journal of Water Resources Planning and Management 122(4), 316–317', '10.1061/(ASCE)0733-9496(1996)122:4(316)'],
     ['Wahl T. L. (1998)', 'Prediction of embankment dam breach parameters – a literature review and needs assessment', 'U.S. Bureau of Reclamation, DSO-98-004', 'https://damsafety.org/content/prediction-embankment-dam-breach-parameters-literature-review-and-needs-assessment'],
     ['Wahl T. L. (2004)', 'Uncertainty of predictions of embankment dam breach parameters', 'Journal of Hydraulic Engineering 130(5), 389–397', '10.1061/(ASCE)0733-9429(2004)130:5(389)'],
     ['Xu Y., Zhang L. M. (2009)', 'Breaching parameters for earth and rockfill dams', 'Journal of Geotechnical and Geoenvironmental Engineering 135(12), 1957–1970', '10.1061/(ASCE)GT.1943-5606.0000162'],
     ['Fread D. L. (1984)', 'DAMBRK: The NWS dam-break flood forecasting model', 'National Weather Service, NOAA', null],
     ['Fread D. L. (1988)', 'BREACH: An erosion model for earthen dam failures', 'National Weather Service, NOAA', null],
   ]],
-  ['Mělká voda a šíření vlny', [
+  [['Mělká voda a šíření vlny', 'Shallow water and wave propagation'], [
     ['Bates P. D., Horritt M. S., Fewtrell T. J. (2010)', 'A simple inertial formulation of the shallow water equations for efficient two-dimensional flood inundation modelling', 'Journal of Hydrology 387(1–2), 33–45', '10.1016/j.jhydrol.2010.03.027'],
     ['de Almeida G. A. M., Bates P., Freer J. E., Souvignet M. (2012)', 'Improving the stability of a simple formulation of the shallow water equations for 2-D flood modeling', 'Water Resources Research 48, W05528', '10.1029/2011WR011570'],
     ['Audusse E., Bouchut F., Bristeau M.-O., Klein R., Perthame B. (2004)', 'A fast and stable well-balanced scheme with hydrostatic reconstruction for shallow water flows', 'SIAM Journal on Scientific Computing 25(6), 2050–2065', '10.1137/S1064827503431090'],
@@ -49,17 +52,17 @@ export const LITERATURE = [
     ['Cozzolino L., Cimorelli L., Della Morte R., Pugliano G., Piscopo V., Pianese D. (2019)', 'Flood propagation modeling with the Local Inertia Approximation: Theoretical and numerical analysis of its physical limitations', 'Advances in Water Resources 133, 103422', '10.1016/j.advwatres.2019.103422'],
     ['Ponce V. M., Taher-shamsi A., Shetty A. V. (2003)', 'Dam-breach flood wave propagation using dimensionless parameters', 'Journal of Hydraulic Engineering 129(10), 777–782', '10.1061/(ASCE)0733-9429(2003)129:10(777)'],
   ]],
-  ['Ohrožení a nejistota', [
+  [['Ohrožení a nejistota', 'Hazard and uncertainty'], [
     ['AIDR (2017)', 'Managing the floodplain: a guide to best practice in flood risk management in Australia, Guideline 7-3: Flood hazard', 'Australian Institute for Disaster Resilience', 'https://knowledge.aidr.org.au/media/3518/adr-guideline-7-3.pdf'],
-    ['Drbal K., Štěpánková P., Říha J., Dráb A., Satrapa L., Horský M., Friedmannová L. (2023)', 'Metodika tvorby map povodňového nebezpečí a povodňových rizik', 'VÚV TGM pro MŽP, Brno', null],
+    ['Drbal K., Štěpánková P., Říha J., Dráb A., Satrapa L., Horský M., Friedmannová L. (2023)', ['Metodika tvorby map povodňového nebezpečí a povodňových rizik', 'Metodika tvorby map povodňového nebezpečí a povodňových rizik [Methodology for flood hazard and flood risk mapping]'], ['VÚV TGM pro MŽP, Brno', 'T. G. Masaryk Water Research Institute for the Ministry of the Environment, Brno'], null],
   ]],
-  ['Hydrologie, normy a předpisy', [
-    ['ČSN 75 1400', 'Hydrologické údaje povrchových vod', 'ÚNMZ', null],
-    ['ČSN 75 2410', 'Malé vodní nádrže', 'ÚNMZ', null],
-    ['ČSN 75 2935', 'Posuzování bezpečnosti vodních děl při povodních', 'ÚNMZ', null],
-    ['Nařízení vlády č. 401/2015 Sb.', 'o ukazatelích a hodnotách přípustného znečištění povrchových vod… (minimální zůstatkový průtok)', 'Sbírka zákonů', 'https://www.zakonyprolidi.cz/cs/2015-401'],
-    ['Zákon č. 254/2001 Sb.', 'o vodách (vodní zákon)', 'Sbírka zákonů', 'https://www.zakonyprolidi.cz/cs/2001-254'],
-    ['MZe (2011, aktualizace 2020)', 'Generel lokalit pro akumulaci povrchových vod', 'Ministerstvo zemědělství; VÚV TGM – socioekonomické dopady LAPV', 'https://heis.vuv.cz/'],
+  [['Hydrologie, normy a předpisy', 'Hydrology, standards and regulations'], [
+    ['ČSN 75 1400', ['Hydrologické údaje povrchových vod', 'Hydrologické údaje povrchových vod [Hydrological data on surface waters]'], ['ÚNMZ', 'Czech Office for Standards, Metrology and Testing (ÚNMZ)'], null],
+    ['ČSN 75 2410', ['Malé vodní nádrže', 'Malé vodní nádrže [Small water reservoirs]'], ['ÚNMZ', 'Czech Office for Standards, Metrology and Testing (ÚNMZ)'], null],
+    ['ČSN 75 2935', ['Posuzování bezpečnosti vodních děl při povodních', 'Posuzování bezpečnosti vodních děl při povodních [Safety assessment of hydraulic structures during floods]'], ['ÚNMZ', 'Czech Office for Standards, Metrology and Testing (ÚNMZ)'], null],
+    [['Nařízení vlády č. 401/2015 Sb.', 'Government Regulation No. 401/2015 Coll.'], ['o ukazatelích a hodnotách přípustného znečištění povrchových vod… (minimální zůstatkový průtok)', 'o ukazatelích a hodnotách přípustného znečištění povrchových vod… (minimální zůstatkový průtok) [on indicators and values of permissible surface-water pollution… (minimum residual flow)]'], ['Sbírka zákonů', 'Collection of Laws of the Czech Republic'], 'https://www.zakonyprolidi.cz/cs/2015-401'],
+    [['Zákon č. 254/2001 Sb.', 'Act No. 254/2001 Coll.'], ['o vodách (vodní zákon)', 'o vodách (vodní zákon) [on water (Water Act)]'], ['Sbírka zákonů', 'Collection of Laws of the Czech Republic'], 'https://www.zakonyprolidi.cz/cs/2001-254'],
+    [['MZe (2011, aktualizace 2020)', 'Ministry of Agriculture (2011, updated 2020)'], ['Generel lokalit pro akumulaci povrchových vod', 'Generel lokalit pro akumulaci povrchových vod [Master plan of sites for surface-water storage]'], ['Ministerstvo zemědělství; VÚV TGM – socioekonomické dopady LAPV', 'Ministry of Agriculture; T. G. Masaryk Water Research Institute – socio-economic impacts of the sites (LAPV)'], 'https://heis.vuv.cz/'],
   ]],
 ];
 

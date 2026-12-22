@@ -117,7 +117,7 @@ function postReservoir(r, extra = {}, rr = run) {
     grid: { width: g.width, height: g.height, xmin: g.xmin, ymax: g.ymax, res: g.res, data: g.data },
     levels: r.levels, order: r.order, damLine: r.damLine,
     result: {
-      zFoot: r.zFoot, zSeed: r.zSeed, crestLevel: r.crestLevel, maxLevel: r.maxLevel, side: r.side, sideMethod: r.sideTest?.method,
+      zFoot: r.zFoot, zSeed: r.zSeed, valley: r.valley, crestLevel: r.crestLevel, maxLevel: r.maxLevel, side: r.side, sideMethod: r.sideTest?.method,
       spill: r.spill, edge: { level: r.edge.level }, curve: r.curve, footXY: r.footXY,
       dam: { ...r.dam, profile: r.dam.profile.map((p) => [p.s, p.z]) }, complete: r.complete, log: r.log, ms: r.ms,
     },
@@ -169,7 +169,7 @@ onmessage = async (e) => {
       post({
         type: 'dambreak-init',
         grid: { width: vg.width, height: vg.height, xmin: vg.xmin, ymax: vg.ymax, res: vg.res },
-        z: vg.data, // terén včetně tělesa hráze – pro sondu (výška hladiny)
+        z: vg.data, opening: view.opening, // terén s celou hrází a buňky, které v průlomu klesnou – pro výšku hladiny
         breach: sb.breach, Vw: sb.Vw, hb: sb.hb, peakEstimates: sb.peakEstimates,
       }, my);
       const V0 = resVolume(s, g);

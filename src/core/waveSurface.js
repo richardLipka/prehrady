@@ -2,14 +2,21 @@
 // (hloubka v buňkách), terén 3D na jiné. Kdyby se suchým vrcholům dala výška terénu, hladina by
 // k nim na strmém břehu „šplhala“ a okraj by byl zubatý. Tady se proto hladina protáhne
 // vodorovně kousek do břehu pod terén a okraj vznikne tam, kde ji terén protne – ve vrstevnici.
+// Tenká hráz je užší než buňka modelu a nakreslená hráz v terénu 3D vůbec není. Dokud hráz v daném
+// místě stojí, je proto hranicí vody její osa: hladina sahá až k ní, ale ne na druhou stranu.
+
+import { rasterizePolyline } from './rasterize.js';
+import { damSide } from './shoreline.js';
 
 /**
  * Pro každý vrchol terénu čtyři okolní středy buněk modelu a váhy bilineární interpolace.
  * @param {import('./grid.js').Grid} grid síť modelu
  * @param {import('./grid.js').Grid} tg terén 3D (vrcholy ve středech buněk)
- * @returns {{cell:Int32Array, tx:Float32Array, ty:Float32Array}} cell = levý horní soused, −1 = mimo
+ * @param {number[][]|null} [line] osa hráze
+ * @returns {{cell:Int32Array, tx:Float32Array, ty:Float32Array, dam:{bits:Uint8Array, own:Map<number,number[]>}|null}}
+ *   cell = levý horní soused, −1 = mimo; dam viz atDam
  */
-export function waveMap(grid, tg) {
+export function waveMap(grid, tg, line = null) {
   const N = tg.width * tg.height, W = grid.width, H = grid.height;
   const cell = new Int32Array(N).fill(-1), tx = new Float32Array(N), ty = new Float32Array(N);
   for (let r = 0, i = 0; r < tg.height; r++) {
@@ -23,7 +30,37 @@ export function waveMap(grid, tg) {
       cell[i] = r0 * W + c0; tx[i] = Math.max(0, Math.min(1, fc - c0)); ty[i] = v;
     }
   }
-  return { cell, tx, ty };
+  return { cell, tx, ty, dam: line && atDam(grid, tg, cell, line) };
+}
+
+/**
+ * Vrcholy u osy hráze.
+ * - bits: bity 0–3 říkají, která ze čtyř buněk leží na opačné straně osy než vrchol, bity 4–7,
+ *   kterou osa prochází; jinde 0.
+ * - own: vrchol → okolní buňky na jeho straně, kterými osa neprochází, od nejbližší
+ */
+function atDam(grid, tg, cell, line) {
+  const W = grid.width, axis = new Set(rasterizePolyline(grid, line).cells), side = damSide(line, 1, 4 * grid.res);
+  const near = new Set([...axis].flatMap((i) => [i, i - 1, i - W, i - W - 1])), sides = new Map();
+  const cellSide = (j) => { if (!sides.has(j)) sides.set(j, side(...grid.center(j))); return sides.get(j); };
+  const bits = new Uint8Array(cell.length), own = new Map();
+  for (let i = 0; i < cell.length; i++) {
+    if (!near.has(cell[i])) continue;
+    const [x, y] = tg.center(i), s = side(x, y);
+    if (s == null) continue;
+    const mine = [];
+    for (let r = -1; r <= 2; r++) for (let c = -1; c <= 2; c++) {
+      const j = cell[i] + r * W + c, bit = r >> 1 || c >> 1 ? 0 : 1 << (2 * r + c); // bit jen pro čtyři vnitřní buňky
+      if (axis.has(j)) { bits[i] |= bit << 4; continue; }
+      const q = cellSide(j);
+      if (q == null) continue;
+      if (q > 0 !== s > 0) { bits[i] |= bit; continue; }
+      const [cx, cy] = grid.center(j);
+      mine.push([Math.hypot(cx - x, cy - y), j]);
+    }
+    own.set(i, mine.sort((a, b) => a[0] - b[0]).map((q) => q[1]));
+  }
+  return { bits, own };
 }
 
 /**
@@ -32,6 +69,8 @@ export function waveMap(grid, tg) {
  * - Suchá buňka výš než voda (břeh) se vynechá, hladina k ní pokračuje vodorovně.
  * - Suchá buňka níž než voda (čelo vlny, souš za náspem) má hladinu na terénu.
  * - Vrcholy hned vedle vody dostanou hladinu sousedů, leží-li nad ní.
+ * - U hráze, jejíž osa je v tom místě celá nad vodou, se vynechají buňky na druhé straně a hladina
+ *   k ní pokračuje vodorovně.
  * @param {ReturnType<typeof waveMap>} map
  * @param {number} W šířka sítě modelu
  * @param {Float32Array} z terén modelu
@@ -42,7 +81,7 @@ export function waveMap(grid, tg) {
  * @param {number} [hMin] od jaké hloubky je buňka mokrá
  */
 export function waveSurface(map, W, z, { A, B = null, f = 0 }, tg, out, hMin = 0.05) {
-  const { cell, tx, ty } = map, { surf, depth, acc, cnt, wet } = out, t = tg.data, N = cell.length;
+  const { cell, tx, ty, dam } = map, { surf, depth, acc, cnt, wet } = out, t = tg.data, N = cell.length;
   let nw = 0;
   for (let i = 0; i < N; i++) {
     surf[i] = NaN;
@@ -52,10 +91,29 @@ export function waveSurface(map, W, z, { A, B = null, f = 0 }, tg, out, hMin = 0
     let h0 = A[j], h1 = A[j + 1], h2 = A[k], h3 = A[k + 1];
     if (B) { h0 += (B[j] - h0) * f; h1 += (B[j + 1] - h1) * f; h2 += (B[k] - h2) * f; h3 += (B[k + 1] - h3) * f; }
     const o0 = h0 > hMin, o1 = h1 > hMin, o2 = h2 > hMin, o3 = h3 > hMin;
-    if (!(o0 || o1 || o2 || o3)) continue;
-    const x = tx[i], y = ty[i], w0 = (1 - x) * (1 - y), w1 = x * (1 - y), w2 = (1 - x) * y, w3 = x * y;
-    const z0 = z[j], z1 = z[j + 1], z2 = z[k], z3 = z[k + 1];
+    const m = dam ? dam.bits[i] : 0;
+    if (!(o0 || o1 || o2 || o3 || m)) continue;
+    const x = tx[i], y = ty[i], z0 = z[j], z1 = z[j + 1], z2 = z[k], z3 = z[k + 1];
+    let w0 = (1 - x) * (1 - y), w1 = x * (1 - y), w2 = (1 - x) * y, w3 = x * y;
     let sw = 0, se = 0, sh = 0;
+    if (m) {
+      // nejbližší voda na téže straně; suchá buňka před ní smí být jen břeh, ne nižší souš
+      let level = -Infinity, deep = 0, dry = Infinity;
+      for (const q of dam.own.get(i)) {
+        const hq = B ? A[q] + (B[q] - A[q]) * f : A[q];
+        if (hq > hMin) { if (z[q] + hq <= dry) { level = z[q] + hq; deep = hq; } break; }
+        dry = Math.min(dry, z[q]);
+      }
+      const top = Math.max(level, o0 ? z0 + h0 : -Infinity, o1 ? z1 + h1 : -Infinity, o2 ? z2 + h2 : -Infinity, o3 ? z3 + h3 : -Infinity);
+      const stands = !(m & 16 && (o0 || z0 < top) || m & 32 && (o1 || z1 < top) || m & 64 && (o2 || z2 < top) || m & 128 && (o3 || z3 < top));
+      if (stands) {
+        if (m & 1) w0 = 0;
+        if (m & 2) w1 = 0;
+        if (m & 4) w2 = 0;
+        if (m & 8) w3 = 0;
+        if (deep) { sw = 1e-3; se = sw * level; sh = sw * deep; } // rozhodne, jen když jiná mokrá buňka nezbyla
+      }
+    }
     if (o0) { sw += w0; se += w0 * (z0 + h0); sh += w0 * h0; }
     if (o1) { sw += w1; se += w1 * (z1 + h1); sh += w1 * h1; }
     if (o2) { sw += w2; se += w2 * (z2 + h2); sh += w2 * h2; }

@@ -8,9 +8,9 @@
 // Střed průlomu je tam, kde hráz přetíná údolí (valley.js), a řez v něm sahá až k patě.
 
 import { InertialSolver } from './inertial.js';
-import { rasterizePolyline, stationing } from './rasterize.js';
+import { rasterizePolyline } from './rasterize.js';
 import { CREST_WIDTH, FACE_SLOPE } from './valley.js';
-import { froehlich2008, breachBottom, peakOutflowEstimates } from './breach.js';
+import { froehlich2008, breachBottom, breachProfile, peakOutflowEstimates } from './breach.js';
 import { atLevel } from './reservoir.js';
 import { t as tr, num } from './i18n.js';
 
@@ -178,8 +178,9 @@ export function settleShore(grid, h, { level, crest, reservoir, rings = 2 }) {
  * @param {number} [o.timeFactor] násobek doby vzniku průlomu
  * @param {number} [o.maxCells=6e6] nejvíc buněk zobrazené oblasti
  * @returns {Promise<object>} `solver` a jeho síť `grid`; `view` je její výřez po zvolený dosah
- *   {grid, cut, inside, rim, border}: cut(pole) vyřízne totéž z pole řešiče, inside(buňka) řekne,
- *   jestli do něj patří; rim a border jsou buňky podél meze a u státní hranice, kudy voda odtéká
+ *   {grid, cut, inside, rim, border, opening}: cut(pole) vyřízne totéž z pole řešiče, inside(buňka)
+ *   řekne, jestli do něj patří; rim a border jsou buňky podél meze a u státní hranice, kudy voda
+ *   odtéká; opening = buňky průlomu ve výřezu a jejich výšky před průlomem (z0) a po něm (z1)
  */
 export async function setupDamBreak(dem, reservoir, o) {
   const level = o.level, hb = level - reservoir.zFoot;
@@ -211,20 +212,6 @@ export async function setupDamBreak(dem, reservoir, o) {
   const { cells } = rasterizePolyline(grid, o.damLine);
   const zTerrain = Float32Array.from(cells, (c) => z[c]);
   const existing = !!reservoir.existing;
-  // existující hráz: místa na ose se měří staničením od paty (průlom kolmo k ose)
-  const st = existing ? stationing(o.damLine) : null;
-  const sF = existing ? st.at(fx, fy) : 0;
-  const sCell = existing ? cells.map((c) => st.at(...grid.center(c))) : null;
-  let zValley = null;
-  if (existing) {
-    // U existující hráze je v DMR pod osou samo těleso hráze – původní údolí neznáme.
-    // Odhad: dno u paty (zFoot) a lineárně ke koruně na koncích osy (zavázání do svahů).
-    zValley = (s) => {
-      const half = s < sF ? sF : st.length - sF;
-      return reservoir.zFoot + (crest - reservoir.zFoot) * Math.min(1, Math.abs(s - sF) / (half || 1));
-    };
-    cells.forEach((c, k) => { zTerrain[k] = Math.min(zTerrain[k], zValley(sCell[k])); });
-  }
   for (const c of cells) { z[c] = Math.max(z[c], crest); h[c] = 0; }
   const shore = existing ? settleShore(grid, h, { level, crest, reservoir }) : null;
 
@@ -242,12 +229,14 @@ export async function setupDamBreak(dem, reservoir, o) {
     breach = { ...breach, bottomWidth: breach.bottomWidth * o.widthFactor, avgWidth: breach.avgWidth * o.widthFactor };
   }
   if (o.timeFactor) breach = { ...breach, failureTime: breach.failureTime * o.timeFactor };
-  const zTrap = (dist) => breachBottom(breach, reservoir.zFoot, dist);
+  const zTrap = (dist) => Math.min(crest, breachBottom(breach, reservoir.zFoot, dist));
+  // existující hráz: místa na ose se měří staničením od paty (průlom kolmo k ose)
+  const profile = existing ? breachProfile(reservoir, o.damLine, breach) : null;
   const zEnd = cells.map((c, k) => {
-    let dist;
-    if (existing) dist = Math.abs(sCell[k] - sF);
-    else { const [x, y] = grid.center(c); dist = Math.hypot(x - fx, y - fy); }
-    return Math.max(zTerrain[k], Math.min(crest, zTrap(dist)));
+    const [x, y] = grid.center(c);
+    if (!profile) return Math.max(zTerrain[k], zTrap(Math.hypot(x - fx, y - fy)));
+    const s = profile.at(x, y);
+    return Math.max(Math.min(zTerrain[k], profile.floor(s)), zTrap(Math.abs(s - profile.foot)));
   });
   const bc = [], bz = [];
   cells.forEach((c, k) => { if (zEnd[k] < crest - 1e-3) { bc.push(c); bz.push(zEnd[k]); } });
@@ -256,9 +245,8 @@ export async function setupDamBreak(dem, reservoir, o) {
   if (existing) {
     const { valley } = reservoir;
     body = damBodyCut(grid, {
-      line: o.damLine, axis: new Set(cells), crest, wet: h,
-      profile: (s) => Math.max(zValley(s), Math.min(crest, zTrap(Math.abs(s - sF)))),
-      toe: valley && { s: sF, d: valley.d, half: Math.max(res / 2, Math.min(breach.bottomWidth / 2, hb)) },
+      line: o.damLine, axis: new Set(cells), crest, wet: h, profile: profile.bottom,
+      toe: valley && { s: profile.foot, d: valley.d, half: Math.max(res / 2, Math.min(breach.bottomWidth / 2, hb)) },
     });
     for (let k = 0; k < body.cells.length; k++) { bc.push(body.cells[k]); bz.push(body.zEnd[k]); }
     // Osa průlomu od dna nádrže k patě: všechny buňky, kterými prochází, až na dno. Úzký průlom
@@ -282,7 +270,12 @@ export async function setupDamBreak(dem, reservoir, o) {
   for (let k = 0; k < w; k++) rim.push(i0 + k, i0 + (ht - 1) * W + k);
   for (let k = 0; k < ht; k++) rim.push(i0 + k * W, i0 + k * W + w - 1);
   const inside = (i) => { const c = i % W - pad, r = (i - i % W) / W - pad; return c >= 0 && r >= 0 && c < w && r < ht; };
-  const view = { grid: grid.crop(pad, pad, w, ht), cut: (a) => grid.cut(a, pad, pad, w, ht), inside, rim, border: solver.edges.border.filter(inside) };
+  const seen = bc.map((_, k) => k).filter((k) => inside(bc[k]));
+  const opening = {
+    cells: Int32Array.from(seen, (k) => { const i = bc[k] - i0; return i - Math.floor(i / W) * (W - w); }),
+    z0: Float32Array.from(seen, (k) => z[bc[k]]), z1: Float32Array.from(seen, (k) => bz[k]),
+  };
+  const view = { grid: grid.crop(pad, pad, w, ht), cut: (a) => grid.cut(a, pad, pad, w, ht), inside, rim, border: solver.edges.border.filter(inside), opening };
   return {
     solver, grid, view, breach, Vw, hb,
     body: body && { cells: body.cells.length, reach: body.reach },

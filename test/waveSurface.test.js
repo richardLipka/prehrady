@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Grid } from '../src/core/grid.js';
+import { rasterizePolyline } from '../src/core/rasterize.js';
 import { waveMap, waveSurface, waveBuffers, waveTriangles } from '../src/core/waveSurface.js';
 
 const mk = (n, res, f) => {
@@ -51,6 +52,26 @@ test('vlna ve 3D: voda za náspem nezaplaví nižší souš na druhé straně', 
   const sim = mk(1000, 20, f), h = Float32Array.from(sim.data, (_, i) => (sim.center(i)[0] < 400 ? 5 : 0));
   const tg = mk(1000, 10, f), { surf } = run(sim, h, tg);
   for (let i = 0; i < surf.length; i++) if (tg.center(i)[0] > 420) assert.ok(!(surf[i] > tg.data[i]), `voda za náspem v x = ${tg.center(i)[0]}`);
+});
+
+test('vlna ve 3D: u tenké hráze sahá voda až k její ose, na druhou stranu až průlomem', () => {
+  // zeď užší než buňka modelu, šikmo k síti; proti proudu hladina 15 m, za ní suché dno 10 m
+  const line = [[0, 260], [600, 400]], wall = rasterizePolyline(mk(600, 20, () => 0), line).cells;
+  const up = (x, y) => y - 260 - x * 140 / 600; // výš než osa = nádrž
+  const sim = mk(600, 20, () => 10), h = Float32Array.from(sim.data, (_, i) => (up(...sim.center(i)) > 0 ? 5 : 0)), tg = mk(600, 5, () => 10);
+  for (const c of wall) { sim.data[c] = 17; h[c] = 0; }
+  const wave = () => waveSurface(waveMap(sim, tg, line), sim.width, sim.data, { A: h }, tg, waveBuffers(tg.data.length)).surf;
+  const near = [...tg.data.keys()].filter((i) => { const [x, y] = tg.center(i); return x > 40 && x < 560 && Math.abs(up(x, y)) < 60 && Math.abs(up(x, y)) > 1; });
+  let s = wave();
+  for (const i of near) {
+    if (up(...tg.center(i)) > 0) assert.ok(Math.abs(s[i] - 15) < 1e-3, `nádrž v ${tg.center(i)}: ${s[i]}`);
+    else assert.ok(!(s[i] > 10), `voda za hrází v ${tg.center(i)}: ${s[i]}`);
+  }
+  // průlom: tři buňky zdi klesly na dno a teče jimi voda
+  for (const c of wall) if (Math.abs(sim.center(c)[0] - 300) < 31) { sim.data[c] = 10; h[c] = 3; }
+  s = wave();
+  const behind = near.filter((i) => up(...tg.center(i)) < 0 && s[i] > 10).map((i) => tg.center(i)[0]);
+  assert.ok(behind.length > 20 && Math.min(...behind) > 240 && Math.max(...behind) < 360, `${behind.length}: ${Math.min(...behind)}–${Math.max(...behind)}`);
 });
 
 test('vlna ve 3D: interpolace mezi snímky a vrcholy mimo síť modelu', () => {

@@ -8,6 +8,8 @@
 //  * Fread (1984, 1988) DAMBRK/BREACH – průlom jako lichoběžníkový přeliv s časově
 //    rostoucími rozměry, propojený s bilancí nádrže.
 
+import { stationing } from './rasterize.js';
+
 const g = 9.81;
 
 /**
@@ -28,6 +30,25 @@ export function froehlich2008({ volume, height, mode = 'overtopping' }) {
 
 /** Kóta dna hotového průlomu ve vzdálenosti `dist` od jeho středu: lichoběžník se stěnami 1:sideSlope. */
 export const breachBottom = ({ bottomWidth, sideSlope }, zFoot, dist) => zFoot + Math.max(0, dist - bottomWidth / 2) / sideSlope;
+
+/** Jaký díl průlomu je v čase t [s] od začátku porušení otevřený (0–1). */
+export const breachOpen = ({ failureTime }, t) => (t > 0 ? Math.min(1, t / failureTime) : 0);
+
+/**
+ * Hotový průlom v existující hrázi podle staničení na její ose; střed má v patě hráze.
+ * V DMR je pod osou samo těleso, původní údolí neznáme. Odhad: dno u paty a lineárně ke koruně
+ * na koncích osy (zavázání do svahů) – pod něj průlom nejde.
+ * @param {{zFoot:number, crestLevel:number, footXY:number[]}} reservoir
+ * @param {number[][]} line osa hráze
+ * @param {{bottomWidth:number, sideSlope:number}} breach
+ * @returns {{at:(x:number, y:number)=>number, foot:number, floor:(s:number)=>number, bottom:(s:number)=>number}}
+ *   staničení bodu a paty, kóta údolí pod hrází a kóta dna průlomu
+ */
+export function breachProfile({ zFoot, crestLevel, footXY }, line, breach) {
+  const { at, length } = stationing(line), foot = at(...footXY);
+  const floor = (s) => zFoot + (crestLevel - zFoot) * Math.min(1, Math.abs(s - foot) / ((s < foot ? foot : length - foot) || 1));
+  return { at, foot, floor, bottom: (s) => Math.max(floor(s), Math.min(crestLevel, breachBottom(breach, zFoot, Math.abs(s - foot)))) };
+}
 
 /** Regresní odhady kulminačního průtoku [m³/s]. V [m³], h [m] = hloubka vody nad dnem průlomu. */
 export function peakOutflowEstimates(V, h) {

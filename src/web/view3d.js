@@ -1,6 +1,7 @@
 // 3D pohled (three.js): terén z DMR jako mřížka v EPSG:5514, potažený podkladovou mapou
 // ČÚZK exportovanou přímo v S-JTSK (bez přepočtu), voda jako průsvitná plocha, toky a těleso
-// nové hráze (damShape.js).
+// nové hráze (damShape.js). Existující hráz je součástí terénu, průlom v ní se vyřízne přímo
+// do něj (setBreach).
 // Klidná hladina nádrže je vodorovná síť oříznutá břehovou čárou (setPool), vlna se kreslí na
 // vrcholech terénní mřížky (updateWater), protože se mění s každým snímkem. Převýšení =
 // měřítko osy z celé scény (group.scale.z), takže jeho změna nic nepřepočítává.
@@ -44,10 +45,12 @@ function surface(rgb, [w, h], grain, dots, joint) {
   t.anisotropy = 8; t.colorSpace = THREE.SRGBColorSpace;
   return new THREE.MeshLambertMaterial({ map: t });
 }
+/** Odkrytý vnitřek hráze v průlomu; dlaždice je velká, aby se na velkých plochách neopakoval vzorek. */
+const BARE_SOIL = () => surface([139, 115, 85], [48, 48], 0.5, 128), BARE_CONCRETE = () => surface([128, 134, 138], [32, 32], 0.35, 128);
 /** Povrchy hráze v pořadí podle damMesh: návodní líc, koruna, vzdušní líc, průlom. */
-const CONCRETE = () => [surface([163, 168, 171], [15, 8], 0.1, 32, 2), surface([222, 224, 224], [15, 15], 0.08, 64), surface([173, 178, 181], [15, 8], 0.1, 32, 2), surface([128, 134, 138], [8, 8], 0.35, 32)];
+const CONCRETE = () => [surface([163, 168, 171], [15, 8], 0.1, 32, 2), surface([222, 224, 224], [15, 15], 0.08, 64), surface([173, 178, 181], [15, 8], 0.1, 32, 2), BARE_CONCRETE()];
 const DAM_LOOK = {
-  fill: () => [surface([157, 150, 139], [16, 16], 0.6, 32), surface([212, 202, 180], [8, 8], 0.25, 64), surface([130, 155, 87], [40, 40], 0.22, 64), surface([139, 115, 85], [12, 12], 0.5, 32)],
+  fill: () => [surface([157, 150, 139], [16, 16], 0.6, 32), surface([212, 202, 180], [8, 8], 0.25, 64), surface([130, 155, 87], [40, 40], 0.22, 64), BARE_SOIL()],
   gravity: CONCRETE, arch: CONCRETE,
 };
 
@@ -196,7 +199,9 @@ export class View3D {
    * Vrcholy ve středech buněk, UV na obálku mřížky.
    */
   setTerrain(grid) {
-    this.clearPool(); this._drop('terrain'); this._drop('water'); this._drop('lines'); this._drop('dam');
+    this.clearPool();
+    for (const k of ['terrain', 'water', 'lines', 'dam', 'breach']) this._drop(k);
+    this.cut = null;
     this.grid = grid;
     const W = grid.width, H = grid.height, z = grid.data;
     let z0 = Infinity, z1 = -Infinity;
@@ -406,14 +411,15 @@ export class View3D {
     this.render();
   }
 
-  /** Čáry nad terénem: [{pts:[[x,y],…] (5514), color:'css', lift?}] */
+  /** Čáry nad terénem: [{pts:[[x,y],…] (5514), color:'css', lift?}]; bod [x,y,z] má pevnou výšku. */
   setLines(lines) {
     this._drop('lines');
     if (!this.terrain || !lines?.length) { this.render(); return; }
-    const pos = [], col = [];
+    const pos = [], col = [], lifts = []; // výška nad terénem pro _drape; NaN = pevná výška
     const c3 = new THREE.Color();
     const g = this.grid, x0 = g.xmin, x1 = g.xmin + g.width * g.res, y0 = g.ymax - g.height * g.res, y1 = g.ymax;
     const inside = (p) => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1;
+    const z = (p) => (p.length > 2 ? p[2] - this.z0 : this.heightAt(p[0], p[1]));
     for (const L of lines) {
       c3.setStyle(L.color);
       const lift = L.lift ?? 3;
@@ -423,12 +429,13 @@ export class View3D {
         if (prev && (inside(prev) || inside(p))) {
           const d = Math.hypot(p[0] - prev[0], p[1] - prev[1]);
           const k = Math.max(1, Math.ceil(d / g.res));
+          const from = prev, at = (s) => from.map((v, i) => v + (p[i] - v) * s / k);
           for (let s = 0; s < k; s++) {
-            const a = [prev[0] + (p[0] - prev[0]) * s / k, prev[1] + (p[1] - prev[1]) * s / k];
-            const b = [prev[0] + (p[0] - prev[0]) * (s + 1) / k, prev[1] + (p[1] - prev[1]) * (s + 1) / k];
+            const a = at(s), b = at(s + 1);
             if (!inside(a) || !inside(b)) continue;
-            pos.push(a[0] - this.cx, a[1] - this.cy, this.heightAt(a[0], a[1]) + lift, b[0] - this.cx, b[1] - this.cy, this.heightAt(b[0], b[1]) + lift);
+            pos.push(a[0] - this.cx, a[1] - this.cy, z(a) + lift, b[0] - this.cx, b[1] - this.cy, z(b) + lift);
             col.push(c3.r, c3.g, c3.b, c3.r, c3.g, c3.b);
+            lifts.push(...[a, b].map((q) => (q.length > 2 ? NaN : lift)));
           }
         }
         prev = p;
@@ -439,8 +446,17 @@ export class View3D {
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     this.lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: true }));
     this.lines.renderOrder = 3;
+    this.lines.userData.lifts = lifts;
     this.world.add(this.lines);
     this.render();
+  }
+
+  /** Položí čáry znovu na terén, když se jeho výšky změnily. */
+  _drape() {
+    if (!this.lines) return;
+    const p = this.lines.geometry.attributes.position, a = p.array;
+    this.lines.userData.lifts.forEach((lift, i) => { if (lift === lift) a[3 * i + 2] = this.heightAt(a[3 * i] + this.cx, a[3 * i + 1] + this.cy) + lift; });
+    p.needsUpdate = true;
   }
 
   /**
@@ -464,6 +480,61 @@ export class View3D {
       }
     }
     this.render();
+  }
+
+  /**
+   * Průlom v existující hrázi: body terénu v něm klesnou o díl `open` cesty na dno hotového
+   * průlomu a odkrytá plocha dostane vlastní povrch, který se na okraji prolne do podkladové mapy.
+   * @param {{cells:number[], zEnd:number[]}|null} cut průlom z terrainBreach; null = hráz je celá
+   * @param {number} [open] 0–1
+   * @param {boolean} [concrete] povrch je beton, jinak zemina
+   */
+  setBreach(cut, open = 0, concrete = false) {
+    if (!this.terrain) return;
+    const { data: z } = this.grid, top = this.terrain.geometry.attributes.position;
+    const level = (f) => {
+      const { src: { cells, zEnd }, z0, range } = this.cut, own = this.breach.geometry.attributes.position;
+      cells.forEach((i, k) => {
+        z[i] = z0[k] + f * (zEnd[k] - z0[k]);
+        this.tpos[3 * i + 2] = own.array[3 * k + 2] = z[i] - this.z0;
+      });
+      top.addUpdateRange(...range);
+      top.needsUpdate = own.needsUpdate = true;
+      this._drape();
+    };
+    if (this.cut && this.cut.src !== cut) { level(0); this.cut = null; this._drop('breach'); }
+    if (cut?.cells.length) {
+      if (!this.cut) {
+        const lo = cut.cells.reduce((a, b) => Math.min(a, b)), hi = cut.cells.reduce((a, b) => Math.max(a, b));
+        this.cut = { src: cut, z0: cut.cells.map((i) => z[i]), range: [3 * lo, 3 * (hi - lo + 1)] };
+        this.breach = this._breachMesh(cut.cells, concrete ? BARE_CONCRETE() : BARE_SOIL());
+        this.world.add(this.breach);
+      }
+      level(open);
+    }
+    this.render();
+  }
+
+  /** Síť čtverců terénu kolem bodů `cells`; k-tý vrchol patří k-tému bodu, okrajové vrcholy jsou průhledné. */
+  _breachMesh(cells, material) {
+    const { width: W, height: H, data: z } = this.grid, all = [...cells], id = new Map(cells.map((i, k) => [i, k])), idx = [];
+    const vertex = (i) => { if (!id.has(i)) { id.set(i, all.length); all.push(i); } return id.get(i); };
+    for (const a of new Set(cells.flatMap((i) => [i, i - 1, i - W, i - W - 1]))) {
+      const square = [a, a + W, a + 1, a + W + 1]; // levý horní, dolní, pravý horní a dolní vrchol
+      if (a < 0 || a % W > W - 2 || a >= (H - 1) * W || square.some((i) => z[i] !== z[i])) continue;
+      const [p, q, r, s] = square.map(vertex);
+      idx.push(p, q, r, r, q, s);
+    }
+    const geo = new THREE.BufferGeometry(), pos = all.flatMap((i) => [...this.tpos.subarray(3 * i, 3 * i + 3)]);
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(all.flatMap((_, k) => [pos[3 * k], pos[3 * k + 1]]), 2)); // povrch má měřítko v metrech
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(all.flatMap((_, k) => [1, 1, 1, k < cells.length ? 1 : 0]), 4));
+    geo.setIndex(idx);
+    Object.assign(material, { flatShading: true, vertexColors: true, transparent: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.renderOrder = 1; // po terénu, před vodou
+    mesh.frustumCulled = false;
+    return mesh;
   }
 
   setExaggeration(k) {
@@ -534,7 +605,7 @@ export class View3D {
     this.ro.disconnect();
     if (this.marker) this.scene.remove(this.marker);
     this.clearPool();
-    for (const k of ['terrain', 'water', 'lines', 'dam']) this._drop(k);
+    for (const k of ['terrain', 'water', 'lines', 'dam', 'breach']) this._drop(k);
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

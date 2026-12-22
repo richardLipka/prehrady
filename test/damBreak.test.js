@@ -5,6 +5,7 @@ import { computeReservoir, atLevel } from '../src/core/reservoir.js';
 import { rasterizePolyline, stationing } from '../src/core/rasterize.js';
 import { drainage } from '../src/core/valley.js';
 import { setupDamBreak, settleShore, departures, modelArea } from '../src/core/damBreak.js';
+import { breachOpen } from '../src/core/breach.js';
 
 // Údolí jako v reservoir.test.js: z = 100 + 0,01·y + 0,1·|x|, tok teče k jihu (−y).
 // U existující hráze je v DMR celé sypané těleso: osa y = 3, koruna 112 m široká 6 m,
@@ -137,6 +138,21 @@ test('existující hráz: nádrž průlomem odteče, průlom jen v ose by ji zad
   const cutBody = await run(false), axisOnly = await run(true);
   assert.ok(cutBody < 0.4, `zbylo ${cutBody}`);
   assert.ok(axisOnly > 0.8, `jen osa: zbylo ${axisOnly}`);
+});
+
+test('buňky průlomu pro zobrazení: v každém čase z nich vyjdou výšky, se kterými model počítá', async () => {
+  const g = await designedDem.getGrid([-400, -100, 400, 1300], 5);
+  for (const [dem, r] of [[existingDem, await existingReservoir()], [designedDem, computeReservoir(g, LINE, { crestLevel: CREST })]]) {
+    const { solver, view, breach } = await setupDamBreak(dem, r, { ...opt }), { cells, z0, z1 } = view.opening;
+    assert.equal(cells.length, solver.breaches[0].cells.filter(view.inside).length);
+    for (const part of [0, 0.3, 1.2]) {
+      while (solver.t < part * breach.failureTime) solver.step(Math.min(10, part * breach.failureTime - solver.t + 1e-6));
+      const z = view.grid.data.slice(), f = breachOpen(breach, solver.t);
+      cells.forEach((c, k) => { z[c] = z0[k] + f * (z1[k] - z0[k]); });
+      const model = view.cut(solver.z);
+      for (let i = 0; i < z.length; i++) assert.ok(z[i] === model[i] || Math.abs(z[i] - model[i]) < 1e-3, `${part}: ${z[i]} × ${model[i]}`);
+    }
+  }
 });
 
 test('existující hráz: v ose údolí řez dojde až k patě, i přes lavičku na vzdušním líci', async () => {

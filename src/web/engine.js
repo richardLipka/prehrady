@@ -6,8 +6,9 @@ import { toJtsk, toWgs } from '../core/crs.js';
 import { Grid } from '../core/grid.js';
 import { atLevel } from '../core/reservoir.js';
 import { modelArea } from '../core/damBreak.js';
-import { breachBottom } from '../core/breach.js';
-import { stationing } from '../core/rasterize.js';
+import { breachBottom, breachOpen } from '../core/breach.js';
+import { terrainBreach } from '../core/breachTerrain.js';
+import { stationing, samplePolyline } from '../core/rasterize.js';
 import { usualFailure } from '../core/damBody.js';
 import { damParts, damOutline, damMesh } from '../core/damShape.js';
 import { queryLayer } from '../data/cuzkVector.js';
@@ -295,7 +296,7 @@ function resetAll() {
   for (const p of S.probes) map.removeLayer(p.mk);
   S.probes = [];
   Object.assign(S, { res: null, level: null, resCells: null, sharp: null, fine: null, existing: null, flow: null, ws: null, analogs: null, trib: null, tribSel: null, tribByTok: null, dambreak: null });
-  stopPlayback(); V3.back = null; V3.playT = null; V3.dcache = []; V3.maps = new Map(); V3.surf = null; V3.pool = null; S.cursor = null; flood = null;
+  stopPlayback(); V3.back = null; V3.playT = null; V3.dcache = []; V3.maps = new Map(); V3.surf = null; V3.pool = null; V3.cut = null; S.cursor = null; flood = null;
   V2.D = null;
   if (store.get().v3.open) close3D();
   if (V3.view) { V3.view.dispose(); V3.view = null; }
@@ -573,10 +574,10 @@ function probeAt(ll) {
   if (D?.grid && (D.h || D.hmax)) {
     const j = D.grid.indexOf(x, y);
     if (j >= 0 && isFinite(D.z?.[j] ?? 0)) {
-      const zt = D.z?.[j];
-      const play = V3.playT != null && D.rec?.t.length && P().view === 'play';
+      const play = V3.playT != null && D.rec?.t.length && P().view === 'play', bed = (t) => D.z && modelBed(D, t)[j];
       let hn = D.h?.[j] ?? 0, tNow = D.t ?? 0;
       if (play) { const w = waveAt(D, V3.playT); hn = w.B ? w.A[j] + (w.B[j] - w.A[j]) * w.f : w.A[j]; tNow = V3.playT; }
+      const zt = bed(tNow);
       const hm = D.hmax?.[j], ar = D.arrival?.[j];
       const parts = [`${play ? tr('v čase', 'at time') : tr('teď', 'now')} <b>${fmt(hn, 2)} m</b>${hn > 0.01 && zt != null ? ` (${tr('hladina', 'level')} ${fmt(zt + hn, 2)})` : ''}`];
       if (hm != null) parts.push(`max ${fmt(hm, 2)} m`);
@@ -586,7 +587,7 @@ function probeAt(ll) {
       if (D.vmax && hm > 0.05 && !D.initialWet[j]) {
         const vm = D.vmax[j], hz = hazardClass(hm, vm, D.hvmax[j]), tp = D.tPeak?.[j];
         lines.push(`${tr('Ohrožení', 'Hazard')} <b>${hz ? HAZARD_CLASSES[hz - 1].k : '–'}</b>${hz ? ` (${HAZARD_CLASSES[hz - 1].text()})` : ''} · ${tr('max. rychlost', 'max. velocity')} ${fmt(vm, 1)} m/s · h·v ${fmt(D.hvmax[j], 1)} m²/s · ${tr('intenzita IP', 'intensity IP')} ${fmt(floodIntensityEnvelope(hm, D.hvmax[j]), 2)}`
-          + `<br>${tr('Kulminace za', 'Peak after')} ${fmtDur(tp)}${zt != null ? ` (${tr('hladina', 'level')} ${fmt(zt + hm, 2)} ${tr('m n. m.', 'm a.s.l.')})` : ''} · ${tr('zaplaveno', 'flooded')} ${fmtDur(D.wetTime?.[j])}`);
+          + `<br>${tr('Kulminace za', 'Peak after')} ${fmtDur(tp)}${zt != null ? ` (${tr('hladina', 'level')} ${fmt(bed(tp) + hm, 2)} ${tr('m n. m.', 'm a.s.l.')})` : ''} · ${tr('zaplaveno', 'flooded')} ${fmtDur(D.wetTime?.[j])}`);
       }
       short.push(play ? `${tr('vlna', 'wave')} ${fmt(hn, 1)} m (max ${fmt(hm ?? hn, 1)})` : `${tr('vlna', 'wave')} ${fmt(hm ?? hn, 1)} m${ar === ar && ar != null ? `, ${fmtDur(ar)}` : ''}`);
     }
@@ -635,10 +636,17 @@ function updateProbeSeries(sel = S.seriesSel) {
     const pk = vals.map((a) => a.hmax[j]);
     d.range = { arrival: arr.length ? [Math.min(...arr), Math.max(...arr)] : null, missing: vals.length - arr.length, peak: [Math.min(...pk), Math.max(...pk)] };
   }
-  const z = D.z?.[j];
+  const z = D.z && modelBed(D, d.tPeak ?? 0)[j]; // k hladině při kulminaci
   set({ probeSeries: { k, n: S.probes.length, t: sr.t, h: sr.h, v: sr.v, z: z ?? null, d, reservoir: !!(D.initialWet ?? reservoirCells(D))[j] } });
 }
 function selectProbeSeries(k) { updateProbeSeries(k); }
+
+/** Výšky 2D modelu v čase t od začátku porušení: buňky průlomu klesají, ostatní se nemění. */
+function modelBed(D, t) {
+  const { cells, z0, z1 } = D.opening, f = breachOpen(D.breach, t);
+  for (let k = 0; k < cells.length; k++) D.z[cells[k]] = z0[k] + f * (z1[k] - z0[k]);
+  return D.z;
+}
 
 // ================================================================ 3D pohled
 const V3 = { view: null, mod: null, timer: null, seq: 0, dcache: [], maps: new Map() };
@@ -669,7 +677,7 @@ async function open3D({ box, pose } = {}) {
   V3.bbox = [grid.xmin, grid.ymax - grid.height * grid.res, grid.xmin + grid.width * grid.res, grid.ymax];
   V3.view.resize?.();
   V3.view.setTerrain(grid);
-  V3.maps = new Map(); V3.surf = null;
+  V3.maps = new Map(); V3.surf = null; V3.cut = null;
   V3.view.setExaggeration(+P().v3exag);
   V3.view.home();
   if (pose) V3.view.setPose(pose);
@@ -693,10 +701,18 @@ function set3DTexture() {
   set3({ info: () => tr('Načítám podkladovou mapu…', 'Loading the base map…') });
   v.setTexture(url).then(() => set3({ info: V3.info }), () => set3({ info: () => tr('Podkladovou mapu se nepodařilo načíst. ', 'Failed to load the base map. ') + V3.info() }));
 }
+/** Osa existující hráze v úrovni koruny, na svazích po terénu; stavby na koruně užší než 30 m vynechá. */
+function crestLine(v) {
+  const k = Math.ceil(15 / v.grid.res), pts = samplePolyline(S.damLine, v.grid.res);
+  const over = (f, z) => z.map((_, i) => f(...z.slice(Math.max(0, i - k), i + k + 1)));
+  const z = over(Math.max, over(Math.min, pts.map(({ x, y }) => Math.max(S.res.crestLevel, v.heightAt(x, y) + v.origin()[2]))));
+  return pts.map(({ x, y }, i) => [x, y, z[i]]);
+}
 function set3DOverlays() {
   const v = V3.view;
   if (!v?.terrain) return;
   const lines = [];
+  v.setBreach(null);
   if (P().v3rivers && S.trib?.geoms) {
     const { net, sum, geoms } = S.trib;
     for (const [i, pts] of geoms) {
@@ -704,36 +720,45 @@ function set3DOverlays() {
       if (e) lines.push({ pts, color: tribColor(e, sum), lift: 2 });
     }
   }
-  if (S.existing && S.damLine) lines.push({ pts: S.damLine, color: '#c4312b', lift: 2 }); // těleso je v DMR, čára ukáže osu
+  // těleso existující hráze je v DMR, osu ukáže čára; zůstane i nad průlomem
+  if (S.existing && S.damLine) lines.push({ pts: crestLine(v), color: '#c4312b', lift: 2 });
   v.setLines(lines);
   V3.damAt = null;
   update3DWater();
 }
-/** Těleso nové hráze ve 3D; v čase zobrazené vlny je v něm průlom (stejný jako v 2D modelu). */
+/** Hráz ve 3D; v čase zobrazené vlny je v ní průlom (stejný jako v 2D modelu). */
 function update3DDam() {
   const v = V3.view, r = S.res, b = r?.dam.body, D = S.dambreak;
-  // doba od začátku průlomu; existující hráz je součást DMR a průlom v ní vidět není
-  const t = D?.breach && P().v3water === 'auto' ? V3.playT ?? D.t ?? 0 : 0, open = t > 0 ? Math.min(1, t / D.breach.failureTime) : 0;
-  if (V3.damAt === open) return;
-  if (!b) { V3.damAt = open; v.setDam(null); return; }
+  const open = D?.breach && P().v3water !== 'reservoir' ? breachOpen(D.breach, V3.playT ?? D.t ?? 0) : 0, breach = open ? D.breach : null, was = V3.damAt;
+  if (was?.open === open && was.breach === breach) return;
+  V3.damAt = { open, breach };
+  if (!b) {
+    v.setDam(null);
+    if (open && V3.cut?.breach !== breach) { v.setBreach(null); V3.cut = { breach, ...terrainBreach(v.grid, r, S.damLine, breach) }; }
+    // ze zbytku betonové hráze kouká beton; když zmizí celá, odkryje se pod ní zem
+    v.setBreach(open ? V3.cut : null, open, breach?.bottomWidth < Infinity && usualFailure(S.existing.typ_hraze) === 'instant');
+    return;
+  }
   const z0 = v.origin()[2], [fx, fy] = r.footXY;
-  if (V3.damAt == null) V3.dam = damParts(S.damLine, r.side, b, r.crestLevel, (x, y) => v.heightAt(x, y) + z0);
-  V3.damAt = open;
-  const cut = open ? (s) => open * (r.crestLevel - breachBottom(D.breach, r.zFoot, Math.hypot(s.x - fx, s.y - fy))) : undefined;
+  if (!was) V3.dam = damParts(S.damLine, r.side, b, r.crestLevel, (x, y) => v.heightAt(x, y) + z0);
+  const cut = open ? (s) => open * (r.crestLevel - breachBottom(breach, r.zFoot, Math.hypot(s.x - fx, s.y - fy))) : undefined;
   v.setDam(damMesh(V3.dam, r.side, b, r.crestLevel, v.origin(), cut), b.type);
 }
 /** Kamera na hráz ze vzdušní strany; z hrubého nebo jiného výřezu se nejdřív načte okolí hráze. */
 async function viewDam() {
-  const r = S.res, axis = stationing(S.damLine), b = V3.bbox;
+  const r = S.res, axis = stationing(S.damLine), b = V3.bbox, breach = S.dambreak?.breach;
   // střed koruny mezi svahy; existující hráz má korunu v DMR po celé ose
-  const low = S.existing ? [] : r.dam.profile.filter(([, z]) => z < r.crestLevel), s0 = low[0]?.[0] ?? 0, s1 = low.at(-1)?.[0] ?? axis.length;
+  const low = S.existing ? [] : r.dam.profile.filter(([, z]) => z < r.crestLevel);
+  let s0 = low[0]?.[0] ?? 0, s1 = low.at(-1)?.[0] ?? axis.length;
+  // z dlouhé protržené hráze jen okolí průlomu, jinak by v ní nebyl vidět
+  if (breach) { const s = axis.at(...r.footXY), w = Math.max(250, 1.5 * breach.avgWidth); s0 = Math.max(s0, s - w); s1 = Math.min(s1, s + w); }
   const crest = Array.from({ length: 21 }, (_, i) => axis.point(s0 + (s1 - s0) * i / 20)), [x, y] = crest[10];
   const R = Math.max(600, 1.2 * (s1 - s0)), box = [x - R, y - R, x + R, y + R];
   const inside = V3.view?.terrain && crest.every((p) => p[0] > b[0] && p[0] < b[2] && p[1] > b[1] && p[1] < b[3]);
   if (!inside || V3.view.grid.res > gridRes(box)) await open3D({ box });
   if (!V3.view?.terrain || S.res !== r) return;
-  // po vodě: kolmo ke spojnici konců osy, na stranu, kde není nádrž
-  const [p, q] = [S.damLine[0], S.damLine.at(-1)], L = Math.hypot(q[0] - p[0], q[1] - p[1]), n = [(p[1] - q[1]) / L, (q[0] - p[0]) / L];
+  // po vodě: kolmo ke spojnici konců zobrazené koruny, na stranu, kde není nádrž
+  const [p, q] = [crest[0], crest.at(-1)], L = Math.hypot(q[0] - p[0], q[1] - p[1]), n = [(p[1] - q[1]) / L, (q[0] - p[0]) / L];
   const wet = (k) => { let c = 0; for (let d = 1; d <= 40; d++) { const j = r.grid.indexOf(x + k * d * r.grid.res * n[0], y + k * d * r.grid.res * n[1]); if (j >= 0 && r.levels[j] <= S.level) c++; } return c; };
   const k = wet(1) > wet(-1) ? -1 : 1;
   V3.view.lookAt(crest.map((c) => [...c, r.crestLevel]), (r.zFoot + r.crestLevel) / 2, [k * n[0], k * n[1]]);
@@ -832,9 +857,9 @@ function update3DWater() {
   if (mode === 'auto' && D?.grid && D.z && (D.h || D.hmax)) {
     const tg = v.grid;
     if (V3.surf?.surf.length !== tg.data.length) V3.surf = waveBuffers(tg.data.length);
-    if (!V3.maps.has(D.grid)) V3.maps.set(D.grid, waveMap(D.grid, tg));
+    if (!V3.maps.has(D.grid)) V3.maps.set(D.grid, waveMap(D.grid, tg, S.damLine));
     const frame = V3.playT != null && D.rec?.t.length ? waveAt(D, V3.playT) : { A: D.h ?? D.hmax };
-    const { surf, depth } = waveSurface(V3.maps.get(D.grid), D.grid.width, D.z, frame, tg, V3.surf);
+    const { surf, depth } = waveSurface(V3.maps.get(D.grid), D.grid.width, modelBed(D, V3.playT ?? D.t ?? 0), frame, tg, V3.surf);
     V3.lut10 ??= depthLut(10);
     v.updateWater(surf, depth, V3.lut10, 10);
     return;
@@ -1143,12 +1168,12 @@ function reservoirCells(D) {
   if (!h0) return new Uint8Array(W * H);
   const m = Uint8Array.from(h0, (v) => (v > 0 ? 1 : 0));
   if (D.z) {
-    const q = [];
+    const z = modelBed(D, 0), q = [];
     for (let i = 0; i < m.length; i++) if (m[i]) q.push(i);
     while (q.length) {
       const i = q.pop(), c = i % W, r = (i - c) / W;
       for (const j of [c > 0 ? i - 1 : -1, c < W - 1 ? i + 1 : -1, r > 0 ? i - W : -1, r < H - 1 ? i + W : -1]) {
-        if (j >= 0 && !m[j] && D.z[j] < lvl) { m[j] = 1; q.push(j); }
+        if (j >= 0 && !m[j] && z[j] < lvl) { m[j] = 1; q.push(j); }
       }
     }
   }
@@ -1552,6 +1577,7 @@ function startBreak() {
   const p = P(), hours = validParam('hours', p.hours);
   S.breakOpt = { level: S.level, damLine: S.damLine, res: +p.res2d, downstreamKm: validParam('km', p.km), mode: p.mode, hours, frameEvery: Math.max(30, Math.round(hours * 3600 / 240)) };
   worker.postMessage({ type: 'dambreak', run: S.runId, opt: S.breakOpt });
+  update3DWater(); // než přijde první snímek, stojí ve 3D celá hráz a plná nádrž
   updateUrl();
   status(() => tr('Připravuji 2D model…', 'Preparing the 2D model…'), 'busy');
 }
@@ -1618,7 +1644,7 @@ function onBreakPaused(m) {
 }
 function onBreakInit(m) {
   S.dambreak.grid = new Grid({ ...m.grid, data: new Float32Array(m.grid.width * m.grid.height) });
-  S.dambreak.z = m.z; S.dambreak.breach = m.breach;
+  S.dambreak.z = m.z; S.dambreak.opening = m.opening; S.dambreak.breach = m.breach;
   initBreakObjects(S.dambreak);
   set({ breakInfo: { Vw: m.Vw, hb: m.hb, breach: m.breach, peaks: m.peakEstimates, opt: { ...S.breakOpt }, grid: { res: m.grid.res, cells: m.grid.width * m.grid.height }, left: null, t: 0 } });
   drawLimit();

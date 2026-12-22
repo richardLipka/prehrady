@@ -5,6 +5,7 @@
 // měřítko osy z celé scény (group.scale.z), takže jeho změna nic nepřepočítává.
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
+import { waveTriangles } from '../core/waveSurface.js';
 
 /** Vzhled vodní plochy (klidná hladina i vlna). */
 const WATER = { transparent: true, opacity: 0.8, shininess: 90, specular: 0x6688aa, depthWrite: false };
@@ -325,17 +326,11 @@ export class View3D {
     if (!this.water) {
       const pos = new Float32Array(N * 3), nor = new Float32Array(N * 3), col = new Float32Array(N * 3);
       for (let i = 0; i < N; i++) { pos[3 * i] = this.tpos[3 * i]; pos[3 * i + 1] = this.tpos[3 * i + 1]; nor[3 * i + 2] = 1; }
-      const idx = new Uint32Array((W - 1) * (H - 1) * 6);
-      let k = 0;
-      for (let r = 0; r + 1 < H; r++) for (let c = 0; c + 1 < W; c++) {
-        const a = r * W + c, b = a + 1, d = a + W, e = d + 1;
-        idx[k++] = a; idx[k++] = d; idx[k++] = b; idx[k++] = b; idx[k++] = d; idx[k++] = e;
-      }
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
       geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
       geo.setAttribute('color', new THREE.BufferAttribute(col, 3).setUsage(THREE.DynamicDrawUsage));
-      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      geo.setIndex(new THREE.BufferAttribute(new Uint32Array((W - 1) * (H - 1) * 6), 1).setUsage(THREE.DynamicDrawUsage));
       this.water = new THREE.Mesh(geo, new THREE.MeshPhongMaterial({ vertexColors: true, ...WATER }));
       this.water.renderOrder = 2;
       this.water.frustumCulled = false;
@@ -357,6 +352,9 @@ export class View3D {
     }
     geo.attributes.position.needsUpdate = true;
     geo.attributes.color.needsUpdate = true;
+    const n = waveTriangles(surf, g.data, W, H, geo.index.array);
+    geo.setDrawRange(0, n);
+    if (n) { geo.index.clearUpdateRanges(); geo.index.addUpdateRange(0, n); geo.index.needsUpdate = true; }
     this.water.visible = true;
     this.render();
   }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Grid } from '../src/core/grid.js';
-import { waveMap, waveSurface, waveBuffers } from '../src/core/waveSurface.js';
+import { waveMap, waveSurface, waveBuffers, waveTriangles } from '../src/core/waveSurface.js';
 
 const mk = (n, res, f) => {
   const g = new Grid({ width: Math.round(n / res), height: Math.round(n / res), xmin: 0, ymax: n, res });
@@ -63,4 +63,28 @@ test('vlna ve 3D: interpolace mezi snímky a vrcholy mimo síť modelu', () => {
   // opakované volání nesmí nést stopy předchozího snímku
   waveSurface(map, sim.width, sim.data, { A: new Float32Array(400) }, tg, out);
   assert.ok(out.surf.every(Number.isNaN) && out.cnt.every((v) => v === 0) && out.acc.every((v) => v === 0));
+});
+
+test('vlna ve 3D: kreslí se jen trojúhelníky s vodou nad terénem', () => {
+  // voda v kruhové pánvi, kolem suché svahy: pod terénem by tam hladina na dálku prosvítala
+  const bowl = (x, y) => 40 + Math.hypot(x - 500, y - 500) / 20;
+  const sim = mk(1000, 20, bowl), h = Float32Array.from(sim.data, (z) => Math.max(0, 50 - z));
+  const tg = mk(1000, 10, bowl), W = tg.width, H = tg.height, { surf } = run(sim, h, tg);
+  const idx = new Uint32Array(6 * (W - 1) * (H - 1)), n = waveTriangles(surf, tg.data, W, H, idx);
+  const drawn = new Set();
+  for (let q = 0; q < n; q += 3) {
+    const v = [idx[q], idx[q + 1], idx[q + 2]];
+    drawn.add(v.join());
+    assert.ok(v.some((i) => surf[i] > tg.data[i]), 'trojúhelník celý pod terénem');
+    assert.ok(v.every((i) => Math.hypot(tg.center(i)[0] - 500, tg.center(i)[1] - 500) < 200 + 15), 'daleko od vody');
+  }
+  // žádný trojúhelník s vodou nad terénem nechybí
+  for (let r = 0; r + 1 < H; r++) for (let c = 0; c + 1 < W; c++) {
+    const a = r * W + c, d = a + W;
+    for (const v of [[a, d, a + 1], [a + 1, d, d + 1]]) if (v.some((i) => surf[i] > tg.data[i])) assert.ok(drawn.has(v.join()));
+  }
+  assert.ok(Math.abs(n / 3 * 50 - Math.PI * 200 ** 2) < 0.12 * Math.PI * 200 ** 2, 'plocha zhruba jako hladina');
+  assert.equal(waveTriangles(new Float32Array(W * H).fill(NaN), tg.data, W, H, idx), 0);
+  // za hranicí dat terénu vodu nic nezakrývá, kreslí se dál
+  assert.equal(waveTriangles(new Float32Array(9).fill(5), new Float32Array(9).fill(NaN), 3, 3, idx), 24);
 });

@@ -152,10 +152,12 @@ Jeden přehrávač (▶/⏸, mezerník, časová osa, rychlost 1–30 min/s, smy
 (zobrazení „přehrávání v čase“) i 3D pohled; mezi snímky lineárně interpoluje hloubky.
 Ve 2D se převzorkování mřížky 5514 do pixelů mapy spočte jednou (`gridPixelMap`) a každý
 krok jen přebarví `<canvas>` vrstvy (`CanvasOverlay`, bez kódování PNG) – ~30 ms na snímek
-(1400 px). Sonda a připnuté body ukazují hloubku v čase přehrávače. Vlna má ve 3D pevnou
-topologii (vrcholy terénní sítě), při každém kroku se přepíší jen výšky a barvy vrcholů.
+(1400 px). Sonda a připnuté body ukazují hloubku v čase přehrávače. Vlna má ve 3D pevné
+vrcholy (terénní síť), při každém kroku se přepíší jen jejich výšky, barvy a seznam trojúhelníků.
 Hladinu na vrcholech počítá `waveSurface` bilineárně ze sítě modelu a u břehu ji protáhne
 vodorovně pod terén, aby okraj ležel ve vrstevnici → ~3 ms na snímek u 226 tis. vrcholů.
+Kreslí se jen trojúhelníky, kde voda aspoň v jednom vrcholu vystupuje nad terén (`waveTriangles`);
+suchá část sítě by jinak na vzdálených svazích terénem prosvítala.
 
 ## Rozhraní (React)
 

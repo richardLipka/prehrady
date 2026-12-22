@@ -92,5 +92,26 @@ export function waveSurface(map, W, z, { A, B = null, f = 0 }, tg, out, hMin = 0
   return out;
 }
 
+/**
+ * Trojúhelníky sítě terénu, ve kterých vlna aspoň v jednom vrcholu vystupuje nad terén. Ostatní
+ * leží celé pod ním (terén má stejné trojúhelníky), a kdyby se kreslily, na vzdálených svazích by
+ * prosvítaly: rozdíl výšek je tam menší než rozlišení hloubky obrazu.
+ * @param {Float32Array} surf hladina z waveSurface (NaN = sucho)
+ * @param {Float32Array} t výšky terénu (NaN = bez dat, voda tam zakrytá není)
+ * @param {number} W @param {number} H rozměry sítě
+ * @param {Uint32Array} idx výstup, délka 6 (W − 1)(H − 1)
+ * @returns {number} počet zapsaných indexů
+ */
+export function waveTriangles(surf, t, W, H, idx) {
+  const up = (i) => surf[i] === surf[i] && !(surf[i] <= t[i]);
+  let k = 0;
+  for (let r = 0; r + 1 < H; r++) for (let c = 0; c + 1 < W; c++) {
+    const a = r * W + c, b = a + 1, d = a + W, e = d + 1, both = up(b) || up(d);
+    if (both || up(a)) { idx[k++] = a; idx[k++] = d; idx[k++] = b; }
+    if (both || up(e)) { idx[k++] = b; idx[k++] = d; idx[k++] = e; }
+  }
+  return k;
+}
+
 /** Pracovní pole pro waveSurface (jednou pro danou síť terénu). */
 export const waveBuffers = (n) => ({ surf: new Float32Array(n), depth: new Float32Array(n), acc: new Float32Array(n), cnt: new Uint8Array(n), wet: new Int32Array(n) });

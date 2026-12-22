@@ -493,20 +493,39 @@ export class View3D {
   }
 
   /**
-   * Kamera na místo [x, y, z] (5514) šikmo ze směru `from` tak, aby byl vidět úsek široký `width`:
-   * co nejníž, ale nad terénem, který by výhled zakryl.
+   * Kamera na hráz šikmo ze směru `from` (jednotkový vektor po vodě). Vejde se celá koruna i vzdušní
+   * líc nové hráze; ze zkoušených úhlů vyhraje ten, ze kterého terén zakrývá z hráze nejméně, při
+   * podobném výhledu ten nižší.
+   * @param {number[][]} crest body koruny [x, y, z] (5514), uprostřed střed záběru
+   * @param {number} z výška středu záběru [m n. m.]
+   * @param {number[]} from
    */
-  lookAt([x, y, z], from, width) {
-    const t = new THREE.Vector3(x - this.cx, y - this.cy, (z - this.z0) * this.exag);
-    const dist = 0.6 * width / (Math.tan(this.camera.fov * Math.PI / 360) * Math.min(1.5, this.camera.aspect));
-    const rad = Math.PI / 180, at = ([deg, turn]) => new THREE.Vector3(from[0], from[1], Math.tan(deg * rad)).applyAxisAngle(this.camera.up, turn * rad).normalize().multiplyScalar(dist).add(t);
-    const clear = (p) => {
-      for (let q = 0.1; q <= 1; q += 0.02) { const s = t.clone().lerp(p, q); if (this.surfaceAt(s.x, s.y) * this.exag > s.z) return false; }
-      return true;
+  lookAt(crest, z, from) {
+    const { up, fov, aspect } = this.camera, rad = Math.PI / 180, tan = 0.85 * Math.tan(fov * rad / 2);
+    const local = ([px, py, h]) => new THREE.Vector3(px - this.cx, py - this.cy, (h - this.z0) * this.exag);
+    const [x, y] = crest[crest.length >> 1], t = local([x, y, z]);
+    let fit = crest.map(local), probes = fit; // existující hráz je součást terénu, stačí koruna
+    if (this.dam) { // trojúhelníky koruny a vzdušního líce (skupiny 1 a 2 z damMesh), z nich nejvýš 80 těžišť
+      const { groups: [, top, face], index, attributes } = this.dam.geometry;
+      fit = Array.from(index.array.subarray(top.start, face.start + face.count), (i) => new THREE.Vector3().fromBufferAttribute(attributes.position, i).multiply({ x: 1, y: 1, z: this.exag }));
+      probes = [];
+      for (let i = 0; i < fit.length; i += 3 * Math.ceil(fit.length / 240)) probes.push(new THREE.Vector3().add(fit[i]).add(fit[i + 1]).add(fit[i + 2]).divideScalar(3));
+    }
+    /** Místo kamery: výška nad obzorem `deg`, pootočení `turn` a vzdálenost, ze které se vejdou všechny body. */
+    const place = (deg, turn) => {
+      const d = new THREE.Vector3(from[0], from[1], Math.tan(deg * rad)).applyAxisAngle(up, turn * rad).normalize();
+      const right = new THREE.Vector3().crossVectors(up, d).normalize(), above = new THREE.Vector3().crossVectors(d, right), p = new THREE.Vector3();
+      const dist = fit.reduce((m, q) => { p.subVectors(q, t); return Math.max(m, p.dot(d) + Math.max(Math.abs(p.dot(right)) / aspect, Math.abs(p.dot(above))) / tan); }, 60);
+      return d.multiplyScalar(dist).add(t);
     };
+    /** Podíl hráze, který z místa c není schovaný za terénem. */
+    const visible = (c) => probes.filter((p) => {
+      for (let q = 0.04; q < 1; q += 0.02) { const s = p.clone().lerp(c, q); if (this.surfaceAt(s.x, s.y) * this.exag > s.z) return false; }
+      return true;
+    }).length / probes.length;
+    const views = [25, 35, 45, 55, 65].flatMap((deg) => [35, -35, 0].map((turn) => { const c = place(deg, turn); return [visible(c) - deg / 200, c]; }));
     this.controls.target.copy(t);
-    const views = [25, 35, 45, 55].flatMap((deg) => [[deg, 35], [deg, -35], [deg, 0]]);
-    this.camera.position.copy(at(views.find((v) => clear(at(v))) ?? [65, 0]));
+    this.camera.position.copy(views.reduce((m, v) => (v[0] > m[0] ? v : m))[1]);
     this.controls.update();
     this.render();
   }

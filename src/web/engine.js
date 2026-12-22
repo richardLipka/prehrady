@@ -344,7 +344,8 @@ function loadExisting(n) {
 // ================================================================ výpočet zátopy
 async function compute() {
   if (S.pts.length < 2) return;
-  const back = store.get().v3.open ? V3.view?.pose() : null; // 3D pohled se po přepočtu vrátí
+  // otevřený 3D pohled se po přepočtu vrátí se stejným výřezem a kamerou
+  const back = store.get().v3.open ? (V3.view?.terrain ? { box: V3.bbox, pose: V3.view.pose() } : {}) : null;
   resetAll();
   V3.back = back;
   redrawDam();
@@ -644,15 +645,21 @@ const V3 = { view: null, mod: null, timer: null, seq: 0, dcache: [], maps: new M
 const set3 = (p) => set((s) => ({ v3: { ...s.v3, ...p } }));
 function attach3D(host, labels) { V3.host = host; V3.labels = labels; }
 
-/** @param {object} [pose] kamera předchozího pohledu (View3D.pose), jinak celý výřez */
-async function open3D(pose) {
+/** Nejjemnější síť [m], na které má výřez nejvýš půl milionu vrcholů. */
+const gridRes = (bb) => [2, 5, 10, 20, 40].find((r) => (bb[2] - bb[0]) * (bb[3] - bb[1]) / r ** 2 <= 5e5) ?? 40;
+
+/**
+ * @param {object} [o]
+ * @param {number[]} [o.box] výřez v EPSG:5514, jinak podle mapy
+ * @param {object} [o.pose] kamera předchozího pohledu (View3D.pose), jinak celý výřez
+ */
+async function open3D({ box, pose } = {}) {
   set3({ open: true, info: () => tr('Načítám 3D…', 'Loading 3D…') });
   const seq = ++V3.seq;
   await new Promise((r) => requestAnimationFrame(r)); // panel 3D musí být vidět (rozměry plátna)
   if (!V3.mod) { status(() => tr('Načítám 3D knihovnu…', 'Loading the 3D library…'), 'busy'); V3.mod = await import('./view3d.js'); }
   if (!V3.view) { V3.view = new V3.mod.View3D(V3.host); init3DProbe(V3.view); }
-  const bb = viewBBox5514();
-  const res = [2, 5, 10, 20, 40].find((r) => (bb[2] - bb[0]) * (bb[3] - bb[1]) / r ** 2 <= 5e5) ?? 40;
+  const bb = box ?? viewBBox5514(), res = gridRes(bb);
   const loading = () => tr('Načítám výšková data', 'Loading elevation data');
   set3({ info: () => `${loading()}…` });
   let grid;
@@ -720,18 +727,16 @@ async function viewDam() {
   const r = S.res, axis = stationing(S.damLine), b = V3.bbox;
   // střed koruny mezi svahy; existující hráz má korunu v DMR po celé ose
   const low = S.existing ? [] : r.dam.profile.filter(([, z]) => z < r.crestLevel), s0 = low[0]?.[0] ?? 0, s1 = low.at(-1)?.[0] ?? axis.length;
-  const [x, y] = axis.point((s0 + s1) / 2), R = Math.max(250, 1.2 * (s1 - s0));
-  if (!V3.view?.terrain || V3.view.grid.res > (R < 600 ? 2 : 5) || !(x > b[0] && x < b[2] && y > b[1] && y < b[3])) {
-    map.fitBounds([[x - R, y - R], [x + R, y + R]].map((p) => toWgs(...p).reverse()), { animate: false });
-    await open3D();
-  }
+  const crest = Array.from({ length: 21 }, (_, i) => axis.point(s0 + (s1 - s0) * i / 20)), [x, y] = crest[10];
+  const R = Math.max(600, 1.2 * (s1 - s0)), box = [x - R, y - R, x + R, y + R];
+  const inside = V3.view?.terrain && crest.every((p) => p[0] > b[0] && p[0] < b[2] && p[1] > b[1] && p[1] < b[3]);
+  if (!inside || V3.view.grid.res > gridRes(box)) await open3D({ box });
   if (!V3.view?.terrain || S.res !== r) return;
   // po vodě: kolmo ke spojnici konců osy, na stranu, kde není nádrž
   const [p, q] = [S.damLine[0], S.damLine.at(-1)], L = Math.hypot(q[0] - p[0], q[1] - p[1]), n = [(p[1] - q[1]) / L, (q[0] - p[0]) / L];
   const wet = (k) => { let c = 0; for (let d = 1; d <= 40; d++) { const j = r.grid.indexOf(x + k * d * r.grid.res * n[0], y + k * d * r.grid.res * n[1]); if (j >= 0 && r.levels[j] <= S.level) c++; } return c; };
   const k = wet(1) > wet(-1) ? -1 : 1;
-  // vejít se má koruna i šířka v patě: val v úzkém údolí je po proudu delší než v koruně
-  V3.view.lookAt([x, y, (r.zFoot + r.crestLevel) / 2], [k * n[0], k * n[1]], Math.max(60, s1 - s0, r.dam.body?.base ?? 0));
+  V3.view.lookAt(crest.map((c) => [...c, r.crestLevel]), (r.zFoot + r.crestLevel) / 2, [k * n[0], k * n[1]]);
 }
 function setExaggeration(x) { V3.view?.setExaggeration(x); }
 
@@ -1870,6 +1875,7 @@ const waitFor = (pred, ms = 600000) => new Promise((res, rej) => {
 async function applyScenario(sc) {
   if (!sc || (!sc.nadrz && !(sc.dam?.length >= 2))) throw fail(() => tr('Scénář neobsahuje hráz.', 'The scenario contains no dam.'));
   applyingScenario = true;
+  if (store.get().v3.open) close3D(); // jiná hráz, předchozí pohled se nevrací
   try {
     // co scénář neuvádí, má výchozí hodnotu; porušení podle typu hráze
     const given = sc.params ?? {}, usual = { ...DEFAULT_PARAMS, mode: usualFailure(validParam('damType', given.damType)) };

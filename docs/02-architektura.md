@@ -162,9 +162,11 @@ a zasahuje pod terén: beton k základové spáře, násyp 1,5 m.
   (`breachBottom`) v čase přehrávače.
 - Stejné stanice dávají půdorys pro mapu (`damOutline`).
 - Existující hráz má těleso v DMR, ve 3D je proto vyznačená jen její osa a průlom v ní vidět není.
-- Tlačítko „Na hráz“ postaví kameru na vzdušní stranu. Když je načtený jiný nebo hrubší výřez,
-  stáhne nejdřív okolí hráze v síti 2 m, u dlouhých hrází 5 m.
-- Po novém výpočtu zátopy se otevřený 3D pohled obnoví se stejnou kamerou.
+- Tlačítko „Na hráz“ postaví kameru na vzdušní stranu tak, aby se vešla celá koruna i vzdušní líc
+  a terén z hráze zakrýval co nejméně (`lookAt`). Když je načtený jiný nebo hrubší výřez, stáhne
+  nejdřív okolí hráze, aspoň 1,2 × 1,2 km v síti 2 m, u hrází nad 0,5 km v hrubší. Výřez mapy se nemění.
+- Po novém výpočtu zátopy se otevřený 3D pohled obnoví se stejným výřezem a kamerou; načtení jiného
+  odkazu nebo scénáře ho zavře.
 
 **Přehrávání vlny.** Hlavní vlákno ukládá každý snímek simulace řídce (indexy mokrých buněk
 + hloubka v cm jako Uint16; Pastviny 1 h po 30 s = 121 snímků, 3,2 MB; strop 400 MB, pak se

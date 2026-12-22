@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { distanceToShore, geodesicDistance, shapeFields, fitBathymetry, fitBathymetry2, riverShape } from '../src/core/bathymetry.js';
+import { distanceToShore, geodesicDistance, shapeFields, fitBathymetry, fitBathymetry2, riverShape, valleyShape, drainShape } from '../src/core/bathymetry.js';
 import { decodeNet, upstreamOf, tributarySummary, findDamSegment } from '../src/core/riverNet.js';
 
 test('vzdálenost od břehu a geodetická vzdálenost', () => {
@@ -30,6 +30,36 @@ test('kalibrace syntetického dna na objem', () => {
   // bez výšky hráze se dopočte hloubka
   const fit2 = fitBathymetry(f, { volume, target });
   assert.ok(Math.abs(fit2.volume / target - 1) < 1e-3);
+});
+
+test('u hráze je nádrž nejhlubší: líc hráze není břeh a údolnice dojde až k ní', () => {
+  // nádrž 200 × 40 buněk, hráz na levém okraji, údolí ji přetíná u severního břehu (řádek 8)
+  const W = 202, H = 42, m = new Uint8Array(W * H);
+  for (let r = 1; r < H - 1; r++) for (let c = 1; c < W - 1; c++) m[r * W + c] = 1;
+  const dam = []; for (let r = 0; r < H; r++) dam.push(r * W);
+  const f0 = shapeFields(m, W, H, dam), from = 8 * W + 1;
+  assert.ok(f0.s[20 * W + 1] > 0.9, `uprostřed hráze plná hloubka (${f0.s[20 * W + 1]})`);
+  assert.ok(f0.s[W + 1] < 0.3 && f0.s[W + 100] < 0.1, 'u bočního břehu mělko');
+  assert.ok(f0.s[20 * W + 200] < 0.3, 'na opačném konci je břeh');
+  assert.ok(f0.s[from] < 0.5);
+  const f = drainShape(valleyShape(f0, W, H, from), W, H);
+  const { depth, Dd } = fitBathymetry(f, { volume: (d) => d.reduce((a, v) => a + v, 0) * 25, target: 8e5, Dd: 20 });
+  assert.ok(depth[from] > 0.98 * Dd, `v údolí plná hloubka (${depth[from]} z ${Dd})`);
+  // příčný tvar bez prohlubní: z každé buňky vede k údolí cesta, na níž s neklesne
+  const seen = new Uint8Array(W * H), q = [from]; seen[from] = 1;
+  while (q.length) {
+    let k = 0; for (let i = 1; i < q.length; i++) if (f.s[q[i]] > f.s[q[k]]) k = i;
+    const i = q.splice(k, 1)[0];
+    for (const dr of [-W, 0, W]) for (const dc of [-1, 0, 1]) {
+      const j = i + dr + dc;
+      if (!m[j] || seen[j]) continue;
+      assert.ok(f.s[j] <= f.s[i] + 1e-6 || q.some((x) => f.s[x] >= f.s[j] - 1e-6), `prohlubeň v buňce ${j}`);
+      seen[j] = 1; q.push(j);
+    }
+  }
+  // hráz kolem celé nádrže: břeh se nemá od čeho měřit, zůstane vzdálenost od okraje vody
+  const ring = []; for (let i = 0; i < W * H; i++) if (!m[i]) ring.push(i);
+  assert.ok(shapeFields(m, W, H, ring).delta[W + 1] <= 1.01);
 });
 
 test('dno podle osy toku a kalibrace na dva objemy', () => {

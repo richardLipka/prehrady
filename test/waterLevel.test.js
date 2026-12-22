@@ -92,6 +92,28 @@ test('snížená hladina: voda při snímkování na hladině, obnažené dno z�
   assert.ok(keptHigh > 100, 'obnažené dno zůstane terénem');
 });
 
+test('snížená hladina: rampa DMR mezi vodou a korunou hráze je voda, strmý líc a dno ne', () => {
+  // hráz ve sloupcích 0–2, u ní v ose údolí 5 m vysoký svah k hrázi dlouhý `len` buněk
+  const run = (len, barrier = true) => {
+    const { z, inside, W, H } = drawdownValley(), bar = new Uint8Array(W * H), ramp = [];
+    for (let r = 0; r < H; r++) for (let c = 0; c < 3 + len; c++) {
+      if (c < 3) bar[r * W + c] = 1;
+      if (Math.abs(r - 10) > 7) continue;
+      // drsnost: dokonale rovný svah by se poznal jako rovinná voda
+      z[r * W + c] = 96 + 5 * Math.min(1, (3 + len - c) / len) + 0.06 * Math.sin(37 * r + 53 * c); inside[r * W + c] = 1;
+      if (c >= 5 && Math.abs(r - 10) <= 4 && z[r * W + c] > 97.1) ramp.push(r * W + c);
+    }
+    const fw = flattenWater(z, inside, { width: W, seed: 10 * W + 25, shore: { p25: 99, med: 99 }, res: 5, ...(barrier ? { barrier: bar } : {}) });
+    const bed = []; for (let r = 0; r < H; r++) for (let c = 15; c < W; c++) if (inside[r * W + c] && z[r * W + c] > 97.1) bed.push(r * W + c);
+    return { wet: ramp.filter((i) => fw.depth[i] > 0).length / ramp.length, bed: bed.filter((i) => fw.keep[i]).length / bed.length };
+  };
+  const ramp = run(10); // 5 m na 50 m
+  assert.ok(ramp.wet > 0.9, `rampa zarovnaná na hladinu (${ramp.wet})`);
+  assert.equal(ramp.bed, 1, 'obnažené dno zůstane terénem');
+  assert.equal(run(4).wet, 0, 'líc 1:4 zůstane');
+  assert.equal(run(10, false).wet, 0, 'bez polohy hráze se rampa nepozná');
+});
+
 test('plná nádrž (břeh u mediánu): zarovnání na medián jako dřív', () => {
   const W = 10, H = 4, z = new Float32Array(W * H).fill(100), inside = new Uint8Array(W * H);
   for (let r = 1; r < 3; r++) for (let c = 1; c < 9; c++) { inside[r * W + c] = 1; z[r * W + c] = c < 3 ? 95 : c > 7 ? 103 : 99.8; }

@@ -42,7 +42,8 @@
 // lokálně rovinná (2. diference na 5 m mřížce typicky 0,001 m), kdežto změřené dno a břeh
 // mají mikroreliéf (0,05–0,25 m). Rovinné jsou i šikmé přechody mezi snímkovými bloky
 // s různou hladinou (Rozkoš). Zarovná se jen voda při snímkování; obnažené dno zůstane
-// terénem z DMR a syntetické dno se dotvoří jen pod vodou.
+// terénem z DMR a syntetické dno se dotvoří jen pod vodou. Výjimkou je rampa u hráze, kterou
+// DMR přes vodu spojí hladinu s korunou (Kružberk) – viz damRamp.
 
 import { MinHeap } from './heap.js';
 
@@ -55,6 +56,7 @@ import { MinHeap } from './heap.js';
  * @param {number} [o.seed] index buňky v nádrži; zarovná se jen souvislá část polygonu
  * @param {number} [o.zs] pevná hladina (jinak medián DMR ve vybraných buňkách)
  * @param {number} [o.width] šířka mřížky (pro souvislost, obnažené dno a rovinnost)
+ * @param {number} [o.res=5] rozlišení mřížky [m]
  * @param {{p25:number, med:number}} [o.shore] DMR na hranici polygonu (shoreLevel): leží-li
  *   dolní kvartil víc než DRAWDOWN nad mediánem polygonu, byla nádrž při snímkování snížená
  * @param {boolean} [o.drawdown] vynutit postup pro sníženou hladinu (další části nádrže)
@@ -245,6 +247,7 @@ function levelDrawdown(z, sel, W, o) {
   // (< minCells, 4-okolí) uvnitř vody, které se nedotýkají břehu, jsou výkyvy → zarovnat
   const keep = new Uint8Array(N);
   for (let i = 0; i < N; i++) if (sel[i] && !lev[i]) keep[i] = 1;
+  if (o.barrier) damRamp(z, keep, lev, o.barrier, W, o.res ?? 5);
   const seen = new Uint8Array(N);
   for (let s0 = 0; s0 < N; s0++) {
     if (!keep[s0] || seen[s0]) continue;
@@ -275,6 +278,50 @@ function levelDrawdown(z, sel, W, o) {
   upZ.sort((a, b) => a - b);
   return { zs, depth, n, low, high, bed, keep, drawdown: true, empty: !main && o.zs == null, apart, tau,
     upper: up ? { n: up, level: upZ[upZ.length >> 1] } : null };
+}
+
+/**
+ * Rampa u hráze při snížené hladině. Laser se od vody nevrací, a tak DMR spojí hladinu
+ * s korunou mírným svahem (Kružberk: 7 m na 170 m). Změřený terén to není: přirozené dno
+ * k hrázi klesá a návodní líc je strmý. Ponechané buňky, které k hrázi mírně stoupají a
+ * souvisle sahají od vody až k ní, se proto vrátí vodě (keep → lev).
+ */
+function damRamp(z, keep, lev, barrier, W, res, { reach = 250, slope = 0.12, minCells = 20 } = {}) {
+  const N = z.length, H = N / W, far = reach / res;
+  const dist = (i, j) => Math.hypot(i % W - j % W, Math.floor(i / W) - Math.floor(j / W));
+  const nb8 = (i, f) => {
+    const c = i % W, r = (i - c) / W;
+    for (let rr = Math.max(0, r - 1); rr <= Math.min(H - 1, r + 1); rr++) for (let cc = Math.max(0, c - 1); cc <= Math.min(W - 1, c + 1); cc++) if (rr !== r || cc !== c) f(rr * W + cc);
+  };
+  // nejbližší buňka pásu hráze (šíření po 8-okolí)
+  const dam = new Int32Array(N).fill(-1), q = [];
+  for (let i = 0; i < N; i++) if (barrier[i]) { dam[i] = i; q.push(i); }
+  for (let k = 0; k < q.length; k++) nb8(q[k], (j) => {
+    const d = dist(j, dam[q[k]]);
+    if (d <= far && (dam[j] < 0 || d < dist(j, dam[j]) - 1e-9)) { dam[j] = dam[q[k]]; q.push(j); }
+  });
+  // mírný svah (na 4 buňkách) vzhůru k hrázi, nejvýš 45° od přímého směru
+  const ramp = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    const c = i % W, r = (i - c) / W;
+    if (!keep[i] || dam[i] < 0 || c < 2 || r < 2 || c >= W - 2 || r >= H - 2) continue;
+    const gx = (z[i + 2] - z[i - 2]) / (4 * res), gy = (z[i + 2 * W] - z[i - 2 * W]) / (4 * res), g = Math.hypot(gx, gy);
+    const up = (gx * (dam[i] % W - c) + gy * (Math.floor(dam[i] / W) - r)) / (dist(i, dam[i]) || 1);
+    if (g > 0 && g < slope && up > 0.7 * g) ramp[i] = 1;
+  }
+  for (let s0 = 0; s0 < N; s0++) {
+    if (!ramp[s0]) continue;
+    const cells = [s0];
+    let water = false, atDam = false, lo = Infinity, hi = -Infinity;
+    ramp[s0] = 0;
+    for (let k = 0; k < cells.length; k++) {
+      const i = cells[k];
+      lo = Math.min(lo, z[i]); hi = Math.max(hi, z[i]);
+      if (dist(i, dam[i]) <= 3) atDam = true;
+      nb8(i, (j) => { if (lev[j]) water = true; if (ramp[j]) { ramp[j] = 0; cells.push(j); } });
+    }
+    if (water && atDam && cells.length >= minCells && hi - lo > 1) for (const i of cells) { keep[i] = 0; lev[i] = 1; }
+  }
 }
 
 /**

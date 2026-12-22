@@ -7,11 +7,12 @@
 import { queryLayer } from '../data/cuzkVector.js';
 import { computeReservoirAuto } from './autoReservoir.js';
 import { atLevel } from './reservoir.js';
-import { samplePolyline, fillPolygon, rasterizePolyline } from './rasterize.js';
+import { samplePolyline, fillPolygon, rasterizePolyline, stationing } from './rasterize.js';
 import { Grid } from './grid.js';
 import { flattenWater, shoreLevel } from './waterLevel.js';
 import { a05Reference, normalLevel } from './a05.js';
-import { shapeFields, fitBathymetry, fitBathymetry2, fitBathymetry3, riverShape, drainShape } from './bathymetry.js';
+import { shapeFields, fitBathymetry, fitBathymetry2, fitBathymetry3, riverShape, valleyShape, drainShape } from './bathymetry.js';
+import { valleyCrossing, CREST_WIDTH, FACE_SLOPE, VALLEY_RES } from './valley.js';
 import { pickWaterBody, damFromWaterBody, touchingBodies, MIN_DAM_DROP, sameName, ringArea } from './damFromWater.js';
 import { t as tr, locale } from './i18n.js';
 
@@ -324,7 +325,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
     const full = n.kota_zas || n.kota_ovl || null;
     const zMed = (() => { const v = []; for (let i = 0; i < inside.length; i++) if (inside[i] && isFinite(pg.data[i])) v.push(pg.data[i]); v.sort((a, b) => a - b); return v[v.length >> 1]; })();
     const keepBed = full != null && zMed < full - 2;
-    const fw = flattenWater(pg.data, inside, { barrier, width: pg.width, seed: pg.indexOf(seedXY[0], seedXY[1]), keepBed, shore });
+    const fw = flattenWater(pg.data, inside, { barrier, width: pg.width, res: pg.res, seed: pg.indexOf(seedXY[0], seedXY[1]), keepBed, shore });
     if (fw.n > 20) {
       zs = fw.zs;
       const cell = pg.res * pg.res / 1e4;
@@ -420,7 +421,7 @@ export async function prepareExistingDam(dem, n, o = {}) {
     const inside = new Uint8Array(pg.width * pg.height);
     fillPolygon(pg, rings, (i) => { inside[i] = 1; });
     // u snížené nádrže i tady zůstane obnažené dno terénem
-    const fw = flattenWater(pg.data, inside, { barrier: damBand(pg, line), zs, ...(flat.drawdown ? { drawdown: true, width: pg.width } : {}) });
+    const fw = flattenWater(pg.data, inside, { barrier: damBand(pg, line), zs, ...(flat.drawdown ? { drawdown: true, width: pg.width, res: pg.res } : {}) });
     if (!fw.n) return false;
     extraFlats.push({ grid: new Grid({ width: pg.width, height: pg.height, xmin: pg.xmin, ymax: pg.ymax, res: pg.res, data: fw.depth }), zs, set: true, keep: fw.bed ? fw.keep : null, area: fw.n * pg.res * pg.res, low: fw.low * pg.res * pg.res });
     return true;
@@ -617,6 +618,30 @@ export async function prepareExistingDam(dem, n, o = {}) {
       else { warnings.push(tr('Osa toku ZABAGED v nádrži nenalezena – příčný tvar dna podle středu vodní plochy.', 'ZABAGED stream axis not found in the reservoir – cross-section shape follows the centre of the water body.')); bathy.shape = 'shore'; }
     } catch { warnings.push(tr('Osu toku ZABAGED se nepodařilo načíst – příčný tvar dna podle středu vodní plochy.', 'Failed to load the ZABAGED stream axis – cross-section shape follows the centre of the water body.')); bathy.shape = 'shore'; }
   }
+  // Údolí u hráze: tam leží nejhlubší místo nádrže a tam se hráz prolomí. Z plochého dna pod
+  // hrází se vybere místo nejblíž tomu, kde je nádrž u hráze nejhlubší podle tvaru vodní plochy.
+  const along = stationing(axis), axisX = axis.map((p) => p[0]), axisY = axis.map((p) => p[1]);
+  const aroundDam = (m, res) => dem.getGrid([Math.min(...axisX) - m, Math.min(...axisY) - m, Math.max(...axisX) + m, Math.max(...axisY) + m], res);
+  let deepNear = -1, footS = along.length / 2, valley = null;
+  for (const i of f.near) if (f.t[i] > 0 && (deepNear < 0 || f.s[i] > f.s[deepNear] || (f.s[i] === f.s[deepNear] && f.delta[i] > f.delta[deepNear]))) deepNear = i;
+  if (deepNear >= 0) {
+    footS = along.at(...maskGrid.center(deepNear));
+    const depth = Math.max(1, Dd ?? 5), reach = CREST_WIDTH + FACE_SLOPE * (crest - zs + depth) + VALLEY_RES;
+    const vg = await aroundDam(reach + 250, VALLEY_RES), wet = new Uint8Array(vg.width * vg.height);
+    // řeka pod hrází bývá také vodní plocha (Vrané), leží ale pod hladinou nádrže
+    for (const rings of water) fillPolygon(vg, rings, (i) => { if (vg.data[i] >= zs - 0.5) wet[i] = 1; });
+    valley = valleyCrossing(vg, axis, wet, { reach, near: footS, tol: Math.max(0.3, 0.1 * depth) });
+    if (valley) footS = valley.s;
+  }
+  const footXY = along.point(footS);
+  if (deepNear >= 0) {
+    let from = deepNear, best = Infinity;
+    for (const i of f.near) {
+      const [x, y] = maskGrid.center(i), d = Math.hypot(x - footXY[0], y - footXY[1]);
+      if (f.t[i] > 0 && d < best) { best = d; from = i; }
+    }
+    f = valleyShape(f, W, H, from);
+  }
   if (bathy.drain !== false) f = drainShape(f, W, H);
   if (f.unreached > 0.2 * nMask) warnings.push(tr('Část vodní plochy nesouvisí s hrází (jiná nádrž nebo zdrž) – dno tam není vyhloubeno.', 'Part of the water body is not connected to the dam (another reservoir or weir pool) – the bed is not carved there.'));
   const cellA = g1.res * g1.res;
@@ -669,9 +694,8 @@ export async function prepareExistingDam(dem, n, o = {}) {
   // jinak vyhloubil jámu pod základ hráze (a průlom by sahal pod údolí); dno nejvýš u základu,
   // nebo v úrovni údolí pod hrází, když výška z A05 nesahá ani tam (Hracholusky o 5 m)
   if (scan?.drawdown && Dd) {
-    const xs = axis.map((p) => p[0]), ys = axis.map((p) => p[1]);
-    const valley = valleyFloor(await dem.getGrid([Math.min(...xs) - 130, Math.min(...ys) - 130, Math.max(...xs) + 130, Math.max(...ys) + 130], 5), axis);
-    fitOpt.DdMax = Math.max(Dd, valley != null ? zs - valley : 0);
+    const floor = valleyFloor(await aroundDam(130, 5), axis);
+    fitOpt.DdMax = Math.max(Dd, floor != null ? zs - floor : 0);
   }
   // volný parametr z objemu stálého nadržení: 'a' (podélný tvar) nebo 'Dd' (hloubka u hráze)
   // 'fit' = podle objemu, 'fitA' = podle plochy A05 při nižší kótě
@@ -691,15 +715,6 @@ export async function prepareExistingDam(dem, n, o = {}) {
   // obvodová hráz až po dnu: vyhloubení navazujících vodních ploch (přítok) ji nesmí prorazit
   dem.patches = [...(flat ? [flat, ...extraFlats] : []), patch, ...(dike ? [dike] : []), ...gates];
 
-  // místo průlomu: nejhlubší buňka u hráze → nejbližší bod osy
-  let deep = -1, dmax = -1;
-  for (const i of damCells) for (let dr = -3; dr <= 3; dr++) for (let dc = -3; dc <= 3; dc++) {
-    const j = i + dr * W + dc;
-    if (j >= 0 && j < W * H && fit.depth[j] > dmax) { dmax = fit.depth[j]; deep = j; }
-  }
-  const dx = patch.grid.xmin + ((deep % W) + 0.5) * g1.res, dy = patch.grid.ymax - (Math.floor(deep / W) + 0.5) * g1.res;
-  let footXY = axis[0], fd = Infinity;
-  for (const p of samplePolyline(axis, 2)) { const d = Math.hypot(p.x - dx, p.y - dy); if (d < fd) { fd = d; footXY = [p.x, p.y]; } }
   let bed = zs - fit.Dd;
 
   // 5. zátopa nad vyhloubeným dnem
@@ -756,7 +771,8 @@ export async function prepareExistingDam(dem, n, o = {}) {
   diag.b1 = fit.b;
   bed = zs - fit.Dd;
   r.zFoot = bed;
-  r.footXY = footXY;
+  r.footXY = footXY; // místo průlomu
+  r.valley = valley;
   r.crestLevel = crest;
   r.dam.leftTied = r.dam.rightTied = true;
   const atRef = atLevel(r.curve, ref.level);

@@ -5,9 +5,13 @@
 //  B) čára H–A–V × přímý součet ploch a hloubek přes zaplavené buňky,
 //  C) čára musí s hladinou růst,
 //  D) objem při kalibrační kótě × údaj A05,
-//  E) plocha při hladině, k níž patří vodní plocha ZABAGED × plocha jejího polygonu.
-// Hladiny: kóty A05, hladina při skenování, maximum a střed rozsahu. A–C prověřují výpočet
-// (při neshodě skončí s kódem 1), D a E model dna a hladinu v DMR.
+//  E) plocha při hladině, k níž patří vodní plocha ZABAGED × plocha jejího polygonu,
+//  F) hladina, se kterou aplikace nádrž otevře × hladina v DMR; nádrž nesmí být prázdná,
+//  G) podíl vody, která po úplném otevření průlomu z nádrže neodteče (síť 20 m jako v aplikaci),
+//     a kolik z ní zadrží dno a těleso hráze, ne terén pod hrází.
+// Hladiny: kóty A05, hladina při skenování, maximum a střed rozsahu. A–C prověřují výpočet,
+// D–G model dna, hladiny a průlomu. S kódem 1 skončí při neshodě v A–C, u prázdné nádrže
+// a když dno nebo těleso hráze zadrží víc než čtvrtinu vody.
 //
 // Použití: node tools/verify-level.mjs [--only název nebo id,…] [--jobs N] [--out soubor.json]
 //   --jobs N: souběžné procesy (výchozí 4; velké nádrže kvůli paměti nejvýš dvě najednou)
@@ -19,6 +23,8 @@ import { DemProvider } from '../src/data/demProvider.js';
 import { vectorProvider } from '../src/data/staticVector.js';
 import { prepareExistingDam } from '../src/core/existingDam.js';
 import { atLevel } from '../src/core/reservoir.js';
+import { setupDamBreak } from '../src/core/damBreak.js';
+import { drainage } from '../src/core/valley.js';
 import { cachedFetchBytes } from './nodeFetch.mjs';
 
 const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : null; };
@@ -54,24 +60,44 @@ function spread(r, L) {
   return { area: n * r.grid.cellArea, volume: s * r.grid.cellArea };
 }
 
+/**
+ * Podíl objemu nádrže, který po úplném otevření průlomu zůstane za nejnižším prahem na cestě ven
+ * (`kept`), a část, kterou drží práh ještě před patou hráze `toe` (`byDam`).
+ */
+function trapped({ grid, solver }, L, toe) {
+  const z = Float32Array.from(grid.data), b = solver.breaches[0], out = new Float32Array(z.length).fill(L);
+  b.cells.forEach((c, k) => { z[c] = b.zEnd[k]; });
+  drainage(z, grid.width, grid.height, (i, level) => { if (level < L) out[i] = level; return level < L; });
+  const below = toe ? out[grid.indexOf(...toe)] : -Infinity;
+  let all = 0, kept = 0, byDam = 0;
+  for (let i = 0; i < z.length; i++) {
+    if (!solver.initialWet[i]) continue;
+    all += L - z[i]; kept += out[i] - z[i]; byDam += Math.max(0, out[i] - Math.max(z[i], below));
+  }
+  return { kept: kept / all, byDam: byDam / all };
+}
+
 async function verify(id, tvar) {
   const n = nadrze.find((x) => x.id === id), t0 = performance.now();
   try {
     const vector = vectorProvider(await json(`../public/data/nadrze/${id}.json`));
     const dem = new DemProvider({ fetchBytes: cachedFetchBytes, maxTilesInMemory: 96 });
-    const { r } = await prepareExistingDam(dem, { ...n, bathy: tvar[id] }, { vector });
+    const { r, damLine } = await prepareExistingDam(dem, { ...n, bathy: tvar[id] }, { vector });
     const e = r.existing, H = r.curve.h, inR = (L) => L >= H[0] - 1e-6 && L <= r.maxLevel + 1e-6;
     // vodní plocha ZABAGED patří k hladině v DMR, u snížené nádrže ke svému břehu
     const polyL = e.scan?.drawdown && e.scan.shore != null ? e.scan.shore : e.zs;
+    const open = Math.min(e.normalLevel, r.maxLevel);
     const levels = [...e.a05.points.map((p) => p.level), e.zs + 0.01, r.maxLevel, (H[0] + r.maxLevel) / 2 + 0.111];
     const checks = levels.filter(inR).map((L) => {
       const d = direct(r, L), s = spread(r, L), c = atLevel(r.curve, L);
       return { L, spreadA: rel(s.area, d.area), spreadV: rel(s.volume, d.volume), curveA: rel(c.area, d.area), curveV: rel(c.volume, d.volume) };
     });
+    const sb = await setupDamBreak(dem, r, { level: open, damLine, res: 20, downstreamKm: 2, mode: 'overtopping' });
     return {
-      id, nazev: n.nazev, checks, s: (performance.now() - t0) / 1000,
+      id, nazev: n.nazev, checks, ...trapped(sb, open, r.valley?.xy), s: (performance.now() - t0) / 1000,
       grows: H.every((_, i) => !i || (r.curve.area[i] >= r.curve.area[i - 1] && r.curve.volume[i] >= r.curve.volume[i - 1])),
       refL: e.ref.level, refV: e.ref.volume, dRef: rel(direct(r, e.ref.level).volume, e.ref.volume),
+      open, depth: open - H[0], dScan: e.scan?.drawdown ? null : open - e.zs,
       polyL, polyA: e.waterPolyArea, dPoly: e.waterPolyArea && inR(polyL) ? rel(direct(r, polyL + 0.01).area, e.waterPolyArea) : null,
     };
   } catch (err) { return { id, nazev: n.nazev, error: String(err.message ?? err) }; }
@@ -101,10 +127,10 @@ await Promise.all(Array.from({ length: Math.min(+(arg('--jobs') ?? 4), list.leng
 })));
 if (arg('--out')) await writeFile(arg('--out'), JSON.stringify(all, null, 1));
 
-const pc = (x, k = 2) => `${(100 * x).toFixed(k)} %`;
-const stat = (v) => {
+const pc = (x, k = 2) => `${(100 * x).toFixed(k)} %`, m = (x) => `${x.toFixed(2)} m`;
+const stat = (v, f = pc) => {
   const a = v.map(Math.abs).sort((p, q) => p - q), at = (p) => a[Math.floor((a.length - 1) * p)];
-  return a.length ? `medián ${pc(at(0.5), 3)}, 95. percentil ${pc(at(0.95))}, nejvýš ${pc(at(1))}` : '–';
+  return a.length ? `medián ${f(at(0.5), 3)}, 95. percentil ${f(at(0.95))}, nejvýš ${f(at(1))}` : '–';
 };
 const worst = (R, f, tol) => R.filter((r) => Math.abs(f(r)) > tol).sort((a, b) => Math.abs(f(b)) - Math.abs(f(a))).map((r) => `${r.nazev} ${f(r) > 0 ? '+' : ''}${pc(f(r), 1)}`).join(', ') || 'žádná';
 const R = all.filter((r) => !r.error), C = R.flatMap((r) => r.checks), P = R.filter((r) => r.dPoly != null);
@@ -115,6 +141,9 @@ console.log(`B) čára H–A–V proti součtu: plocha ${stat(C.map((c) => c.cur
 console.log(`C) čára roste: ${R.filter((r) => r.grows).length} z ${R.length}`);
 console.log(`D) objem při kalibrační kótě proti A05: ${stat(R.map((r) => r.dRef))}\n   nad 1 %: ${worst(R, (r) => r.dRef, 0.01)}`);
 console.log(`E) plocha proti vodní ploše ZABAGED: ${stat(P.map((r) => r.dPoly))}\n   nad 10 %: ${worst(P, (r) => r.dPoly, 0.1)}`);
+const empty = R.filter((r) => !(r.depth > 0.5)), S = R.filter((r) => r.dScan != null);
+console.log(`F) hladina při otevření: prázdné nádrže ${empty.map((r) => r.nazev).join(', ') || 'žádné'}; proti hladině v DMR (${S.length} nádrží bez snížených) ${stat(S.map((r) => r.dScan), m)}`);
+console.log(`G) po otevření průlomu neodteče: ${stat(R.map((r) => r.kept))}\n   nad 10 %: ${worst(R, (r) => r.kept, 0.1)}\n   z toho dno a těleso hráze zadrží: ${stat(R.map((r) => r.byDam))}\n   nad 5 %: ${worst(R, (r) => r.byDam, 0.05)}`);
 console.log(`nejdelší výpočty: ${R.slice().sort((a, b) => b.s - a.s).slice(0, 5).map((r) => `${r.nazev} ${r.s.toFixed(0)} s`).join(', ')}`);
 const off = (c) => Math.max(Math.abs(c.spreadA), Math.abs(c.spreadV)) > 1e-6 || Math.abs(c.curveV) > 0.005;
-if (R.length < all.length || C.some(off) || R.some((r) => !r.grows)) process.exitCode = 1;
+if (R.length < all.length || C.some(off) || R.some((r) => !r.grows || r.byDam > 0.25) || empty.length) process.exitCode = 1;

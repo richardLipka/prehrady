@@ -5,45 +5,17 @@
 // U existující hráze je v DMR celé těleso (koruna, návodní a vzdušní líc), ne jen osa.
 // Průlom se proto prořízne celým příčným řezem tělesa (damBodyCut) – jinak by koruna
 // a líc vedle osy odtok zadržely (Hostivař: hladina za 4 h klesla jen o 0,45 m).
+// Střed průlomu je tam, kde hráz přetíná údolí (valley.js), a řez v něm sahá až k patě.
 
 import { InertialSolver } from './inertial.js';
-import { rasterizePolyline } from './rasterize.js';
+import { rasterizePolyline, stationing } from './rasterize.js';
+import { CREST_WIDTH, FACE_SLOPE } from './valley.js';
 import { froehlich2008, peakOutflowEstimates } from './breach.js';
 import { atLevel } from './reservoir.js';
 import { t as tr, locale } from './i18n.js';
 
-/** Šířka koruny [m] – v datech není, odhad pro dosah řezu tělesem. */
-const CREST_WIDTH = 10;
-/** Nejpozvolnější líc sypané hráze 1:3: těleso sahá od koruny nejvýš 3× svou výšku. */
-const FACE_SLOPE = 3;
 /** Pata líce na suchu: terén kolem středu buňky klesá pozvolněji než 1:8,3 (líc i 1:4 je strmější). */
 const TOE_SLOPE = 0.12;
-
-/**
- * Staničení na lomené čáře: kolmý průmět bodu na nejbližší úsek.
- * @param {number[][]} pts
- * @returns {{length:number, at:(x:number, y:number)=>number}}
- */
-export function stationing(pts) {
-  const seg = [];
-  let L = 0;
-  for (let i = 1; i < pts.length; i++) {
-    const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
-    const l = Math.hypot(bx - ax, by - ay);
-    if (l > 0) seg.push({ ax, ay, dx: bx - ax, dy: by - ay, l, s0: L });
-    L += l;
-  }
-  const at = (x, y) => {
-    let best = Infinity, s = 0;
-    for (const g of seg) {
-      const t = Math.max(0, Math.min(1, ((x - g.ax) * g.dx + (y - g.ay) * g.dy) / (g.l * g.l)));
-      const d = Math.hypot(x - g.ax - t * g.dx, y - g.ay - t * g.dy);
-      if (d < best) { best = d; s = g.s0 + t * g.l; }
-    }
-    return s;
-  };
-  return { length: L, at };
-}
 
 /**
  * Průlom celým příčným řezem tělesa existující hráze. Z osy se po normálách na obě strany
@@ -53,7 +25,8 @@ export function stationing(pts) {
  *  - terén klesne pod profil průlomu (za patou líce, na dně nádrže),
  *  - dojde do vzdálenosti šířka koruny + 3·(koruna − zb) – dál těleso nesahá,
  *  - suchá buňka za pásem koruny už neleží na líci: terén kolem jejího středu klesá
- *    pozvolněji než líc (pata líce) – přírodní terén pod hrází se neprohlubuje.
+ *    pozvolněji než líc (pata líce) – přírodní terén pod hrází se neprohlubuje. V ose údolí
+ *    (`toe`) je pata známá: řez až k ní nezastaví ani lavička na líci.
  * Pod vodou se pata nehledá: návodní líc v DMR zakrývá hladina a dno nádrže je jen
  * syntetické, řez proto sahá až do největší vzdálenosti tělesa.
  * @param {import('./grid.js').Grid} grid mřížka 2D modelu (grid.data s osou zvednutou na korunu)
@@ -63,16 +36,18 @@ export function stationing(pts) {
  * @param {(s:number)=>number} o.profile kóta dna průlomu podle staničení na ose
  * @param {number} o.crest kóta koruny
  * @param {ArrayLike<number>} [o.wet] počáteční hloubky (> 0 = voda v nádrži)
+ * @param {{s:number, half:number, d:number}} [o.toe] pata v ose údolí: vzdálenost `d` od osy
+ *   hráze platí do `half` od staničení `s`
  * @param {number} [o.crestWidth]
  * @returns {{cells:number[], zEnd:number[], reach:{wet:number, dry:number}}}
  *   buňky tělesa, jejich cílové výšky a největší vzdálenost středu proříznuté buňky od osy
  *   pod vodou a na suchu [m]
  */
-export function damBodyCut(grid, { line, axis, profile, crest, wet, crestWidth = CREST_WIDTH }) {
+export function damBodyCut(grid, { line, axis, profile, crest, wet, toe, crestWidth = CREST_WIDTH }) {
   const z = grid.data, res = grid.res, step = res / 2;
   const win = Math.max(res, 15) / 2; // poloviční okno pro sklon líce [m] kolem středu buňky
   const dCrest = crestWidth + res;   // pás koruny (osa ZABAGED nemusí ležet přesně na koruně)
-  const hit = new Set();
+  const hit = new Map(); // buňka → nejnižší dno průlomu z paprsků, které jí procházejí
   const reach = { wet: 0, dry: 0 };
   let s0 = 0;
   for (let i = 1; i < line.length; i++) {
@@ -85,7 +60,8 @@ export function damBodyCut(grid, { line, axis, profile, crest, wet, crestWidth =
       const t = k / n, px = ax + t * (bx - ax), py = ay + t * (by - ay);
       const zb = profile(s0 + t * L);
       if (!(zb < crest - 1e-3)) continue;
-      const dMax = crestWidth + FACE_SLOPE * (crest - zb);
+      const dToe = toe && Math.abs(s0 + t * L - toe.s) <= toe.half ? toe.d : 0;
+      const dMax = Math.max(dToe, crestWidth + FACE_SLOPE * (crest - zb));
       for (const sg of [1, -1]) {
         const ex = sg * nx, ey = sg * ny;
         let last = -1;
@@ -98,13 +74,14 @@ export function damBodyCut(grid, { line, axis, profile, crest, wet, crestWidth =
           const [cx, cy] = grid.center(j);
           const dc = (cx - px) * ex + (cy - py) * ey; // střed buňky ve směru paprsku
           const isWet = wet?.[j] > 0;
-          if (!isWet && dc > dCrest) {
+          if (!isWet && dc > dCrest && d > dToe) {
             // sklon v okně kolem středu buňky (zpětné okno by patu poznalo o okno později)
             const a = dc - win, b = dc + win;
             const drop = grid.sample(px + ex * a, py + ey * a) - grid.sample(px + ex * b, py + ey * b);
             if (!(drop >= TOE_SLOPE * (b - a))) break; // pata líce
           }
-          hit.add(j);
+          const zc = profile(s0 + Math.max(0, Math.min(L, ((cx - ax) * (bx - ax) + (cy - ay) * (by - ay)) / L)));
+          if (!(hit.get(j) <= zc)) hit.set(j, zc);
           const key = isWet ? 'wet' : 'dry';
           if (dc > reach[key]) reach[key] = dc;
         }
@@ -112,12 +89,8 @@ export function damBodyCut(grid, { line, axis, profile, crest, wet, crestWidth =
     }
     s0 += L;
   }
-  const st = stationing(line);
   const cells = [], zEnd = [];
-  for (const j of hit) {
-    const target = Math.min(z[j], profile(st.at(...grid.center(j))));
-    if (target < z[j] - 1e-3) { cells.push(j); zEnd.push(target); }
-  }
+  for (const [j, zc] of hit) if (zc < z[j] - 1e-3) { cells.push(j); zEnd.push(zc); }
   return { cells, zEnd, reach };
 }
 
@@ -258,11 +231,26 @@ export async function setupDamBreak(dem, reservoir, o) {
   // existující hráz: lichoběžník průlomu prořezat celým tělesem, nejen osou
   let body = null;
   if (existing) {
+    const { valley } = reservoir;
     body = damBodyCut(grid, {
       line: o.damLine, axis: new Set(cells), crest, wet: h,
       profile: (s) => Math.max(zValley(s), Math.min(crest, zTrap(Math.abs(s - sF)))),
+      toe: valley && { s: sF, d: valley.d, half: Math.max(res / 2, Math.min(breach.bottomWidth / 2, hb)) },
     });
     for (let k = 0; k < body.cells.length; k++) { bc.push(body.cells[k]); bz.push(body.zEnd[k]); }
+    // Osa průlomu od dna nádrže k patě: všechny buňky, kterými prochází, až na dno. Úzký průlom
+    // šikmo k síti by jinak držel pohromadě jen v rozích buněk a voda teče jen přes hrany.
+    if (valley) {
+      const [tx, ty] = valley.xy, zb = reservoir.zFoot, at = new Map(bc.map((c, k) => [c, k]));
+      const far = (CREST_WIDTH + FACE_SLOPE * (crest - zb)) / (Math.hypot(tx - fx, ty - fy) || 1);
+      const wetSide = rasterizePolyline(grid, [[fx, fy], [fx - far * (tx - fx), fy - far * (ty - fy)]]).cells;
+      const bed = wetSide.findIndex((c) => h[c] > 0 && z[c] <= zb + 0.01);
+      for (const c of [...rasterizePolyline(grid, [[fx, fy], [tx, ty]]).cells, ...(bed < 0 ? wetSide : wetSide.slice(0, bed))]) {
+        if (!(z[c] > zb + 1e-3)) continue;
+        const k = at.get(c) ?? bc.length;
+        at.set(c, k); bc[k] = c; bz[k] = zb;
+      }
+    }
   }
 
   const solver = new InertialSolver({ z, width: grid.width, height: grid.height, dx: res, h, manning: o.manning ?? 0.045, boundary: 'open' });

@@ -11,7 +11,7 @@ import { t as tr, locale } from './i18n.js';
 //   d(x) = Dd · (1 − ℓ(x)/ℓmax)^a · min(1, δ(x)/W(ℓ))^b
 //
 //   ℓ   vzdálenost od hráze měřená uvnitř vodní plochy (geodeticky, 8-okolí)
-//   δ   vzdálenost od břehu (chamfer 3-4)
+//   δ   vzdálenost od břehu (chamfer 3-4); líc hráze břehem není – u hráze je nádrž nejhlubší
 //   W(ℓ) největší δ v příčném pásu ve vzdálenosti ℓ (≈ polovina šířky nádrže)
 //   Dd  hloubka u hráze = zs − kóta dna u hráze (koruna − výška hráze)
 //   a   podélný tvar (1 = dno klesá k hrázi lineárně, jako zatopené údolí se stálým sklonem)
@@ -22,15 +22,28 @@ import { t as tr, locale } from './i18n.js';
 //   leží na toku (původní koryto je skutečné dno a nejnižší bod nádrže), ne ve středu
 //   vodní plochy. Podélný exponent a lze dopočítat z druhého objemu (stálé nadržení).
 //
+// Nejhlubší místo se k hrázi dovede údolnicí (valleyShape) tam, kde hráz přetíná údolí
+// (valley.js). Dřív dno k hrázi stoupalo jako ke břehu a po protržení zadrželo vodu za sebou.
+//
 // Při známém Dd se dopočítá b (objem klesá s rostoucím b monotónně); když ani b na mezích
 // objem nevysvětlí, dopočítá se Dd. Podobné principy (hloubka z tvaru vodní plochy
 // a vzdálenosti od břehu, kalibrace na objem) používá GLOBathy (Khazaei et al. 2022).
 
-/** Vzdálenost od okraje masky [v buňkách], chamfer 3-4 (≈ eukleidovská). */
-export function distanceToShore(mask, W, H) {
+/**
+ * Vzdálenost od okraje masky [v buňkách], chamfer 3-4 (≈ eukleidovská).
+ * @param {Uint8Array} [face] líc hráze: suché buňky, které okraj vody tvoří, ale břehem nejsou.
+ *   Měří se pak jen od břehové čáry mimo ně.
+ */
+export function distanceToShore(mask, W, H, face = null) {
   const INF = 1e9, d = new Float32Array(W * H);
-  for (let i = 0; i < W * H; i++) d[i] = mask[i] ? INF : 0;
-  const at = (c, r) => (c < 0 || r < 0 || c >= W || r >= H ? 0 : d[r * W + c]);
+  const byWater = (i) => {
+    const c = i % W, r = (i - c) / W;
+    for (let rr = Math.max(0, r - 1); rr <= Math.min(H - 1, r + 1); rr++) for (let cc = Math.max(0, c - 1); cc <= Math.min(W - 1, c + 1); cc++) if (mask[rr * W + cc]) return true;
+    return false;
+  };
+  for (let i = 0; i < W * H; i++) d[i] = mask[i] || (face && (face[i] || !byWater(i))) ? INF : 0;
+  const out = face ? INF : 0;
+  const at = (c, r) => (c < 0 || r < 0 || c >= W || r >= H ? out : d[r * W + c]);
   for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
     const i = r * W + c;
     if (!d[i]) continue;
@@ -94,7 +107,6 @@ export function geodesicDistance(mask, W, H, sources) {
  * @param {number[]} damCells buňky na/u hráze (zdroj vzdálenosti ℓ)
  */
 export function shapeFields(mask, W, H, damCells) {
-  const delta = distanceToShore(mask, W, H);
   // zdroj: buňky masky nejblíž hrázi. Voda leží až za návodním svahem (u sypané hráze
   // desítky metrů od osy), proto okolí zvětšujeme, dokud vodu nenajdeme (max. 40 buněk),
   // a pak ještě o 3 buňky, aby zdroj pokryl celou šířku nádrže u hráze.
@@ -111,6 +123,14 @@ export function shapeFields(mask, W, H, damCells) {
   let rad = 2;
   for (; rad <= 40 && !near.size; rad += 2) collect(rad);
   if (near.size) collect(rad + 3);
+  // vzdálenost od břehu bez líce hráze (suché buňky mezi osou a vodou)
+  const face = new Uint8Array(W * H);
+  if (near.size) for (const c0 of damCells) {
+    const c = c0 % W, r = (c0 - c) / W;
+    for (let rr = Math.max(0, r - rad); rr <= Math.min(H - 1, r + rad); rr++) for (let cc = Math.max(0, c - rad); cc <= Math.min(W - 1, c + rad); cc++) if (!mask[rr * W + cc]) face[rr * W + cc] = 1;
+  }
+  let delta = distanceToShore(mask, W, H, face);
+  if (delta.some((d, i) => mask[i] && d > 1e8)) delta = distanceToShore(mask, W, H); // hráz kolem celé nádrže
   const ell = geodesicDistance(mask, W, H, near);
   let lmax = 0;
   for (let i = 0; i < W * H; i++) if (mask[i] && isFinite(ell[i]) && ell[i] > lmax) lmax = ell[i];
@@ -127,7 +147,7 @@ export function shapeFields(mask, W, H, damCells) {
     t[i] = 1 - ell[i] / (lmax || 1);
     s[i] = Math.min(1, delta[i] / bandS[Math.floor(ell[i] / bw)]);
   }
-  return { t, s, lmax, unreached, near: near.size };
+  return { t, s, lmax, unreached, near, delta };
 }
 
 /**
@@ -135,29 +155,59 @@ export function shapeFields(mask, W, H, damCells) {
  * @param {Uint8Array} river 1 = buňka na ose toku (uvnitř masky)
  */
 export function riverShape(f, mask, W, H, river) {
-  const delta = distanceToShore(mask, W, H);
-  const notRiver = new Uint8Array(W * H);
-  for (let i = 0; i < W * H; i++) notRiver[i] = river[i] ? 0 : 1;
-  const dr = distanceToShore(notRiver, W, H); // vzdálenost k nejbližší buňce toku
-  const s = new Float32Array(W * H);
-  for (let i = 0; i < W * H; i++) {
-    if (!mask[i] || !(f.t[i] > 0)) continue;
-    s[i] = river[i] ? 1 : delta[i] / (delta[i] + dr[i] || 1);
-  }
+  const v = vShape(f, W, H, river), s = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) if (mask[i] && f.t[i] > 0) s[i] = v(i);
   return { ...f, s, shape: 'river' };
+}
+
+/** Příčný řez V kolem osy (1 = buňka osy): s = δ/(δ + vzdálenost od osy). */
+function vShape(f, W, H, line) {
+  const dr = distanceToShore(line.map((v) => (v ? 0 : 1)), W, H);
+  return (i) => (line[i] ? 1 : f.delta[i] / (f.delta[i] + dr[i] || 1));
+}
+
+/**
+ * Údolnice k hrázi: od buňky `from` (kde hráz přetíná údolí) k nejbližší buňce s plnou hloubkou
+ * (s = 1: osa toku, nebo střed vodní plochy), vedená středem vody (cena kroku 1/δ). Dno má kolem
+ * ní stejný řez V jako kolem osy toku, takže nejhlubší místo dosáhne až k hrázi.
+ */
+export function valleyShape(f, W, H, from) {
+  const { t, s, delta } = f, N = W * H;
+  if (!(t[from] > 0)) return f;
+  const cost = new Float64Array(N).fill(Infinity), prev = new Int32Array(N).fill(-1), heap = new MinHeap(4096);
+  cost[from] = 0; heap.push(0, from);
+  let end = -1;
+  while (heap.size && end < 0) {
+    const i = heap.pop();
+    if (heap.lastKey > cost[i]) continue;
+    if (s[i] >= 1) { end = i; break; }
+    const c = i % W, r = (i - c) / W;
+    for (let rr = Math.max(0, r - 1); rr <= Math.min(H - 1, r + 1); rr++) for (let cc = Math.max(0, c - 1); cc <= Math.min(W - 1, c + 1); cc++) {
+      const j = rr * W + cc;
+      if (!(t[j] > 0)) continue;
+      const k = cost[i] + Math.hypot(rr - r, cc - c) / Math.max(1, delta[j]);
+      if (k < cost[j]) { cost[j] = k; prev[j] = i; heap.push(k, j); }
+    }
+  }
+  const line = new Uint8Array(N);
+  for (let i = end < 0 ? from : end; i >= 0; i = prev[i]) line[i] = 1;
+  const v = vShape(f, W, H, line), s2 = Float32Array.from(s);
+  for (let i = 0; i < N; i++) if (t[i] > 0) s2[i] = Math.max(s[i], v(i));
+  return { ...f, s: s2, start: from };
 }
 
 /**
  * Odvodnitelný příčný tvar: každá buňka dostane nejvýš hodnotu s nejužšího místa na nejlepší
- * cestě k toku / ose u hráze (maximin, šíření z buňky s s = 1 nejblíž hrázi). Boční zátoka
+ * cestě k toku / ose u hráze (maximin, šíření z údolnice u hráze, bez ní z buňky s s = 1
+ * nejblíž hrázi). Boční zátoka
  * s úzkým ústím tak nemá uprostřed hlubší dno než v ústí – dno bez uzavřených prohlubní
  * odvodňuje do původního toku a ten k hrázi; jinak by objem pod nižší hladinou ležel
  * v prohlubních, které zátopa zaplaví až při vyšší hladině.
  */
 export function drainShape(f, W, H) {
   const { t, s } = f, N = W * H;
-  let start = -1;
-  for (let i = 0; i < N; i++) if (s[i] >= 1 && t[i] > 0 && (start < 0 || t[i] > t[start])) start = i;
+  let start = f.start ?? -1;
+  if (start < 0) for (let i = 0; i < N; i++) if (s[i] >= 1 && t[i] > 0 && (start < 0 || t[i] > t[start])) start = i;
   if (start < 0) return f;
   const v = new Float32Array(N).fill(-1);
   const heap = new MinHeap(4096);

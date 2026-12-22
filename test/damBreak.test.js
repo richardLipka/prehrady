@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Grid } from '../src/core/grid.js';
 import { computeReservoir } from '../src/core/reservoir.js';
-import { rasterizePolyline } from '../src/core/rasterize.js';
-import { setupDamBreak, settleShore, stationing } from '../src/core/damBreak.js';
+import { rasterizePolyline, stationing } from '../src/core/rasterize.js';
+import { drainage } from '../src/core/valley.js';
+import { setupDamBreak, settleShore } from '../src/core/damBreak.js';
 
 // Údolí jako v reservoir.test.js: z = 100 + 0,01·y + 0,1·|x|, tok teče k jihu (−y).
 // U existující hráze je v DMR celé sypané těleso: osa y = 3, koruna 112 m široká 6 m,
@@ -32,6 +33,16 @@ async function existingReservoir(dem = existingDem) {
   return Object.assign(r, { zFoot: 97, footXY: [0, AXIS_Y], crestLevel: CREST, existing: { typ_hraze: 'zemní' } });
 }
 
+/** Kóta, pod kterou nádrž po úplném otevření průlomu neodteče: nejnižší práh z jejího dna ven. */
+function sill({ grid, solver }) {
+  const z = Float32Array.from(grid.data), b = solver.breaches[0];
+  b.cells.forEach((c, k) => { z[c] = b.zEnd[k]; });
+  let deep = -1, out = Infinity;
+  for (let i = 0; i < z.length; i++) if (solver.initialWet[i] && (deep < 0 || z[i] < z[deep])) deep = i;
+  drainage(z, grid.width, grid.height, (i, level) => { if (i === deep) out = level; return i !== deep; });
+  return out;
+}
+
 const opt = { level: LEVEL, damLine: LINE, res: 10, downstreamKm: 0.3, mode: 'overtopping' };
 
 test('staničení na lomené čáře', () => {
@@ -40,6 +51,7 @@ test('staničení na lomené čáře', () => {
   assert.equal(st.at(50, 10), 50);
   assert.equal(st.at(110, 50), 150);
   assert.equal(st.at(-20, 5), 0);
+  assert.deepEqual([st.point(0), st.point(50), st.point(150), st.point(999)], [[0, 0], [50, 0], [100, 50], [100, 100]]);
 });
 
 /** Řádek buněk 1 m: výšky hrubé sítě, jemné sítě a kóty zaplavení; voda s hladinou 5 m v prvních dvou. */
@@ -125,6 +137,34 @@ test('existující hráz: nádrž průlomem odteče, průlom jen v ose by ji zad
   const cutBody = await run(false), axisOnly = await run(true);
   assert.ok(cutBody < 0.4, `zbylo ${cutBody}`);
   assert.ok(axisOnly > 0.8, `jen osa: zbylo ${axisOnly}`);
+});
+
+test('existující hráz: v ose údolí řez dojde až k patě, i přes lavičku na vzdušním líci', async () => {
+  // lavička 25 m široká na 106 m, pata teprve 58 m od osy
+  const berm = (y) => { const d = AXIS_Y - y - 3; return d < 15 ? CREST - d / 2.5 : d < 40 ? 106 : 106 - (d - 40) / 2.5; };
+  const dem = demOf((x, y) => Math.max(valley(x, y), y < AXIS_Y ? Math.min(CREST, berm(y)) : withBody(x, y)));
+  const r = await existingReservoir(dem);
+  const open = await setupDamBreak(dem, r, { ...opt });
+  assert.ok(sill(open) > 105, 'bez známé paty řez skončí na lavičce');
+  const cut = await setupDamBreak(dem, { ...r, valley: { s: 300, d: 60, xy: [0, AXIS_Y - 60] } }, { ...opt, widthFactor: 3 });
+  assert.ok(sill(cut) < 100.5, `práh po otevření ${sill(cut)}`);
+  // i lavička se prořízne v celé šířce dna průlomu
+  const row = cut.solver.breaches[0].cells.filter((c) => Math.abs(cut.grid.center(c)[1] + 35) < 1);
+  assert.ok(row.length * 10 > cut.breach.bottomWidth - 10, `${row.length} buněk, dno průlomu ${cut.breach.bottomWidth} m`);
+  // mimo osu údolí zůstane pata určená sklonem líce
+  const { cells } = cut.solver.breaches[0], [w, d] = [cut.breach.bottomWidth / 2, 60];
+  for (const c of cells) { const [x, y] = cut.grid.center(c); assert.ok(y > AXIS_Y - 45 || (Math.abs(x) < w + 10 && y > AXIS_Y - d - 10), `${x}, ${y}`); }
+});
+
+test('existující hráz: úzký průlom šikmo k síti je průtočný přes hrany buněk', async () => {
+  // totéž údolí otočené o 45°; dno průlomu užší než buňka
+  const q = Math.SQRT1_2, dem = demOf((x, y) => withBody(q * (x + y), q * (y - x))), line = LINE.map(([u, v]) => [q * (u - v), q * (u + v)]);
+  const back = (u, v) => [q * (u - v), q * (u + v)];
+  const g = await dem.getGrid([-1200, -400, 400, 1200], 5);
+  const r = Object.assign(computeReservoir(g, line, { crestLevel: CREST, seedXY: back(0, 300), spillBelow: 95 }),
+    { zFoot: 97, footXY: back(0, AXIS_Y), crestLevel: CREST, existing: { typ_hraze: 'zemní' }, valley: { s: 300, d: 40, xy: back(0, AXIS_Y - 40) } });
+  const sb = await setupDamBreak(dem, r, { ...opt, damLine: line, widthFactor: 0.02 });
+  assert.ok(sill(sb) < 100.5, `práh po otevření ${sill(sb)}`);
 });
 
 test('navržená hráz (těleso v DMR není): průlom jen v ose jako dřív', async () => {

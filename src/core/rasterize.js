@@ -47,6 +47,39 @@ export function polylineLength(pts) {
   return L;
 }
 
+/**
+ * Staničení na lomené čáře.
+ * @param {number[][]} pts
+ * @returns {{length:number, at:(x:number, y:number)=>number, point:(s:number)=>number[]}}
+ *   at = staničení kolmého průmětu bodu na nejbližší úsek, point = bod v daném staničení
+ */
+export function stationing(pts) {
+  const seg = [];
+  let L = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+    const l = Math.hypot(bx - ax, by - ay);
+    if (l > 0) seg.push({ ax, ay, dx: bx - ax, dy: by - ay, l, s0: L });
+    L += l;
+  }
+  const at = (x, y) => {
+    let best = Infinity, s = 0;
+    for (const g of seg) {
+      const t = Math.max(0, Math.min(1, ((x - g.ax) * g.dx + (y - g.ay) * g.dy) / (g.l * g.l)));
+      const d = Math.hypot(x - g.ax - t * g.dx, y - g.ay - t * g.dy);
+      if (d < best) { best = d; s = g.s0 + t * g.l; }
+    }
+    return s;
+  };
+  const point = (s) => {
+    const g = seg.find((q) => s <= q.s0 + q.l) ?? seg.at(-1);
+    if (!g) return pts[0];
+    const t = Math.max(0, Math.min(1, (s - g.s0) / g.l));
+    return [g.ax + t * g.dx, g.ay + t * g.dy];
+  };
+  return { length: L, at, point };
+}
+
 /** Vzorkuje lomenou čáru s krokem step; vrací [{x,y,s}] (s = staničení od začátku). */
 export function samplePolyline(pts, step) {
   const out = [];

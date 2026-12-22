@@ -21,13 +21,14 @@ import { tiedCrest, heightOption, heightOptions } from '../core/damHeights.js';
 import { createTracker, addFeatures, refreshTracker, depthsAt, trackerSummary, affectedList, objectType } from '../core/buildingTracker.js';
 import { loadStations, loadClimate, watershedAt, siteArea, isLocalStream, loadDaily, dailyAvailable } from '../data/hydro.js';
 import { cacheStats, clearTileCache } from '../data/tileCache.js';
-import { usableStations, streamCharacteristics, transferCharacteristics, MAX_AREA_RATIO, mzp, waterBalance, monthly, fillingStatistics, distKm } from '../core/inflow.js';
+import { usableStations, flowCharacteristics, MAX_AREA_RATIO, mzp, waterBalance, monthly, fillingStatistics, distKm } from '../core/inflow.js';
 import { climateAt, TYPICAL } from '../core/climate.js';
 import { renderGrid, canvasUrl, depthColor, timeColor, gridPixelMap, CanvasOverlay } from './overlay.js';
 import { DemProvider } from '../data/demProvider.js';
 import { profilePoints, analyzeDamProfile } from '../core/damProfile.js';
-import { findDamSegment, tributarySummary, downstreamOf, stationsOn, nearestSegment, flowAcross, streamName } from '../core/riverNet.js';
-import { loadNet, geomsInBBox, geomsOf } from '../data/riverData.js';
+import { findDamSegment, tributarySummary, downstreamOf, stationsOn, nearestSegment, flowAcross, inflowAt, streamName } from '../core/riverNet.js';
+import { loadNet, loadMainRivers, geomsInBBox, geomsOf } from '../data/riverData.js';
+import { STRENGTH, strengthClass, strengthRange, groupByStrength } from './streams.js';
 import { refineFlood, fineBed, shorelines, waterMesh, shoreBand, damSide } from '../core/shoreline.js';
 import { waveMap, waveSurface, waveBuffers } from '../core/waveSurface.js';
 import { store, P, setStatus, setParam, DEFAULT_PARAMS, LIMITS, validParam, applyLang, probeHint } from './store.js';
@@ -41,7 +42,7 @@ export const fmtDur = (t) => {
   const m = Math.round(t / 60);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
 };
-export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const status = setStatus; // text jako funkce () => tr(…): po přepnutí jazyka se přeloží i poslední hlášení
 const set = store.set;
 
@@ -58,9 +59,10 @@ function buildLayerControl() {
     [tr('ČÚZK – Základní topografická mapa', 'ČÚZK – Base topographic map')]: base.ztm,
     [tr('ČÚZK – Ortofoto', 'ČÚZK – Orthophoto')]: base.orto,
     OpenStreetMap: base.osm,
+    [tr('Prázdná mapa (vyniknou toky)', 'Blank map (streams stand out)')]: base.blank,
   }, {
     [tr('Stínovaný reliéf DMR 5G', 'Hillshade DMR 5G')]: hillshade,
-    [tr('Vodní toky DIBAVOD (od přiblížení 10)', 'Rivers DIBAVOD (from zoom 10)')]: riversLayer,
+    [tr('Vodní toky podle průtoku (DIBAVOD)', 'Streams by flow (DIBAVOD)')]: riversLayer,
     [tr('Vodní síť ZABAGED – služba ČÚZK (od 11)', 'Water network ZABAGED – ČÚZK service (from 11)')]: waterWms,
     [tr('Vrstevnice ZABAGED 1 m (od 16)', 'Contours ZABAGED 1 m (from 16)')]: contourWms,
     ...(S.tribLayer ? { [tr('Přítoky v povodí nádrže (DIBAVOD)', 'Tributaries in the reservoir basin (DIBAVOD)')]: S.tribLayer } : {}),
@@ -83,6 +85,7 @@ function initMap(el) {
     ztm: L.tileLayer(cuzk('ZTM_WM'), { maxZoom: 19, attribution: '© ČÚZK' }),
     orto: L.tileLayer(cuzk('ORTOFOTO_WM'), { maxZoom: 20, attribution: '© ČÚZK' }),
     osm: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '' }), // doplní buildLayerControl podle jazyka
+    blank: L.layerGroup(),
   };
   base.ztm.addTo(map);
   const hillshade = L.tileLayer.wms('https://ags.cuzk.gov.cz/arcgis2/services/dmr5g/ImageServer/WMSServer', {
@@ -94,7 +97,7 @@ function initMap(el) {
   const contourWms = L.tileLayer.wms('https://ags.cuzk.gov.cz/arcgis/services/ZABAGED_VRSTEVNICE/MapServer/WMSServer', {
     layers: '0', format: 'image/png', transparent: true, version: '1.3.0', attribution: '© ČÚZK ZABAGED', minZoom: 16, maxZoom: 20,
   });
-  riversLayer = L.layerGroup();
+  riversLayer = L.layerGroup(null, { attribution: 'DIBAVOD © VÚV TGM' });
   S.mapLayers = { base, hillshade, waterWms, contourWms };
   buildLayerControl();
   map.createPane('dam').style.zIndex = 410; // nad hloubkou vody
@@ -108,7 +111,14 @@ function initMap(el) {
   hoverMk = L.circleMarker([0, 0], { radius: 6, color: '#111', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false });
 
   map.on('moveend', drawRivers);
-  map.on('overlayadd', (e) => { if (e.layer === riversLayer) drawRivers(); });
+  riversLayer.on('add', drawRivers);
+  map.on('layeradd layerremove', (e) => { if (e.layer === riversLayer || e.layer === S.tribLayer) publishStreams(); });
+  map.on('baselayerchange', (e) => {
+    const blank = e.layer === base.blank;
+    el.classList.toggle('blank-map', blank);
+    // prázdná mapa bez toků nic neukáže; až po obsluze kliknutí, jinak by přepínač vrstev toky nezaškrtl
+    if (blank) setTimeout(() => riversLayer.addTo(map));
+  });
   map.on('click', onMapClick);
   map.on('dblclick', () => finishDrawing());
   map.on('mousemove', onMapMove);
@@ -117,34 +127,49 @@ function initMap(el) {
 
 // ================================================================ vodní toky DIBAVOD (místní data)
 const RV = { seq: 0, ll: new Map() };
-const riverMinOrder = (z) => (z >= 13 ? 1 : z >= 12 ? 2 : z >= 11 ? 3 : 4);
+/** Nejslabší třída toků (STRENGTH), která se při daném přiblížení kreslí; pod 10 jen hlavní řeky. */
+const riverMinClass = (z) => (z >= 13 ? 0 : z >= 12 ? 1 : z >= 11 ? 2 : z >= 10 ? 3 : z >= 8 ? 4 : 5);
+const latLngs = (pts) => pts.map(([x, y]) => toWgs(x, y).reverse());
+/** Čáry úseku ve WGS84; převod je pomalý, proto si je mapa pamatuje. */
+function reachLine(sg, coords) {
+  let ll = RV.ll.get(sg);
+  if (!ll) RV.ll.set(sg, (ll = latLngs(coords)));
+  return ll;
+}
 async function drawRivers() {
   if (!map.hasLayer(riversLayer)) return;
-  const seq = ++RV.seq, z = map.getZoom();
-  if (z < 10) { riversLayer.clearLayers(); return; }
-  const bbox = viewBBox5514(Infinity);
-  let net, geoms;
-  try { [net, geoms] = await Promise.all([loadNet(), geomsInBBox(bbox)]); } catch (e) { status(() => tr('Vodní toky DIBAVOD nejsou k dispozici: ', 'DIBAVOD rivers are not available: ') + e.message, 'error'); return; }
+  const seq = ++RV.seq, z = map.getZoom(), min = riverMinClass(z);
+  let groups, net;
+  try {
+    if (z < 10) {
+      if (RV.shown === min) return;
+      const { q, t, c, names } = await loadMainRivers();
+      RV.main ??= c.map(latLngs);
+      groups = RV.main.map((ll, i) => ({ name: names[t[i]], k: strengthClass(q[i]), lines: [ll] })).filter((g) => g.k >= min).sort((a, b) => a.k - b.k);
+    } else {
+      let geoms;
+      [net, geoms] = await Promise.all([loadNet(), geomsInBBox(viewBBox5514(Infinity))]);
+      if (seq !== RV.seq) return;
+      if (RV.ll.size > 150000) RV.ll.clear();
+      groups = groupByStrength(net, geoms, min).map((g) => ({ name: net.tokName[g.tok], k: g.k, lines: g.lines.map((p, i) => reachLine(g.segs[i], p)) }));
+    }
+  } catch (e) { status(() => tr('Vodní toky DIBAVOD nejsou k dispozici: ', 'DIBAVOD streams are not available: ') + e.message, 'error'); return; }
   if (seq !== RV.seq) return;
-  if (RV.ll.size > 150000) RV.ll.clear();
-  const mo = riverMinOrder(z), byTok = new Map();
-  for (const [sg, coords] of geoms) {
-    const so = net.strahler[sg];
-    if (so < mo) continue;
-    let ll = RV.ll.get(sg);
-    if (!ll) { ll = coords.map(([x, y]) => { const [lon, lat] = toWgs(x, y); return [lat, lon]; }); RV.ll.set(sg, ll); }
-    const t = net.tok[sg];
-    let g = byTok.get(t);
-    if (!g) byTok.set(t, (g = { parts: [], so: 0 }));
-    g.parts.push(ll); g.so = Math.max(g.so, so);
-  }
+  RV.shown = z < 10 ? min : null;
   riversLayer.clearLayers();
-  for (const [t, g] of byTok) {
-    L.polyline(g.parts, { renderer: riverRenderer, color: '#1565c0', weight: 0.5 + g.so * 0.45, opacity: 0.8 })
-      .bindTooltip(() => `${esc(streamName(net.tokName[t]))} · ${tr('Strahlerův řád', 'Strahler order')} ${g.so}`, { sticky: true })
-      .addTo(riversLayer);
+  for (const g of groups) {
+    L.polyline(g.lines, { renderer: riverRenderer, color: STRENGTH[g.k][1], weight: STRENGTH[g.k][2] * (z < 10 ? 0.6 : 1), opacity: 1 })
+      .bindTooltip(() => streamTip(g.name, g.k), { sticky: true }).addTo(riversLayer);
   }
 }
+const streamTip = (name, k) => `<b>${esc(streamName(name))}</b><br>${tr('průměrný průtok', 'mean flow')} ${strengthRange(k)}`;
+/** Legenda toků a tlačítko podle toho, co je v mapě; vlastní povodí nádrže vynikne nad ostatními toky. */
+function publishStreams() {
+  const trib = !!S.tribLayer && map.hasLayer(S.tribLayer), rivers = map.hasLayer(riversLayer);
+  map.getPane('rivers').style.opacity = trib ? 0.45 : 1;
+  set({ streams: { map: trib || rivers, rivers } });
+}
+function toggleRivers() { if (map.hasLayer(riversLayer)) map.removeLayer(riversLayer); else riversLayer.addTo(map); }
 
 /** Obálka výřezu mapy v EPSG:5514 (nejvýš max metrů na stranu). */
 function viewBBox5514(max = 30000) {
@@ -159,7 +184,7 @@ function viewBBox5514(max = 30000) {
 }
 
 // ================================================================ kreslení hráze
-// Vrstvy hráze jsou neinteraktivní a dvojklik se detekuje i ručně (viz docs/02).
+// Vrstvy hráze jsou neinteraktivní a dvojklik se detekuje i ručně.
 const NOINT = { interactive: false, bubblingMouseEvents: false };
 function redrawDam(tmp) {
   damLayer.clearLayers();
@@ -321,7 +346,7 @@ function resetAll() {
   hoverMk.remove();
   for (const p of S.probes) map.removeLayer(p.mk);
   S.probes = [];
-  Object.assign(S, { res: null, level: null, resCells: null, sharp: null, fine: null, existing: null, flow: null, ws: null, analogs: null, trib: null, tribSel: null, tribByTok: null, runoff: null, dambreak: null });
+  Object.assign(S, { res: null, level: null, resCells: null, sharp: null, fine: null, existing: null, flow: null, ws: null, analogs: null, trib: null, tribSel: null, tribByTok: null, inflow: null, dambreak: null });
   stopPlayback(); V3.back = null; V3.playT = null; V3.dcache = []; V3.maps = new Map(); V3.surf = null; V3.pool = null; V3.cut = null; S.cursor = null; flood = null;
   V2.D = null;
   if (store.get().v3.open) close3D();
@@ -353,7 +378,7 @@ async function loadNadrze() {
   } catch { set({ nadrze: [] }); }
 }
 /** Nastavení nové hráze, na kterých závisí spočtená zátopa. */
-export const designOf = (p) => [p.damType, p.height, p.res, p.side].join();
+const designOf = (p) => [p.damType, p.height, p.res, p.side].join();
 /** Osa nebo nastavení se od spočtené zátopy liší. */
 export const isStale = (s) => !!s.res?.design && (s.res.design !== designOf(s.params) || s.res.axis !== s.axis);
 
@@ -751,7 +776,7 @@ function close3D() { V3.view?.setMarker(null); V3.hover = V3.at = null; set3({ o
 function set3DTexture() {
   const v = V3.view, svc = P().v3base;
   if (!v?.terrain) return;
-  if (!svc) { v.terrain.material.map = null; v.terrain.material.color.set(0xd8d2c4); v.terrain.material.needsUpdate = true; v.render(); return; }
+  if (!svc) { v.setTexture(null); set3({ info: V3.info }); return; }
   const [x0, y0, x1, y1] = V3.bbox;
   const k = Math.min(4096, Math.max(1024, Math.round(Math.max(x1 - x0, y1 - y0) / 2))) / Math.max(x1 - x0, y1 - y0);
   const w = Math.round((x1 - x0) * k), h = Math.round((y1 - y0) * k);
@@ -769,20 +794,34 @@ function crestLine(v) {
 function set3DOverlays() {
   const v = V3.view;
   if (!v?.terrain) return;
-  const lines = [];
   v.setBreach(null);
-  if (P().v3rivers && S.trib?.geoms) {
-    const { net, sum, geoms } = S.trib;
-    for (const [i, pts] of geoms) {
-      const e = sum.toks.get(net.tok[i]);
-      if (e) lines.push({ pts, color: tribColor(e, sum), lift: 2 });
-    }
-  }
-  // těleso existující hráze je v DMR, osu ukáže čára; zůstane i nad průlomem
-  if (S.existing && S.damLine) lines.push({ pts: crestLine(v), color: '#c4312b', lift: 2 });
-  v.setLines(lines);
   V3.damAt = null;
+  draw3DLines();
   update3DWater();
+}
+/** Toky ve výřezu 3D (barva a šířka podle průtoku, vybraný přítok oranžově) a osa existující hráze. */
+async function draw3DLines() {
+  const v = V3.view;
+  if (!v?.terrain) return;
+  // těleso existující hráze je v DMR, osu ukáže čára; zůstane i nad průlomem
+  const crest = S.existing && S.damLine ? [{ lines: [crestLine(v)], color: '#c4312b', width: 3 }] : [];
+  if (!P().v3rivers) { v.setLines(crest); return; }
+  const seq = V3.lineSeq = (V3.lineSeq ?? 0) + 1;
+  try {
+    const [net, geoms] = await Promise.all([loadNet(), geomsInBBox(V3.bbox)]);
+    if (seq !== V3.lineSeq || !v.terrain) return;
+    const byStyle = new Map();
+    for (const g of groupByStrength(net, geoms)) {
+      const sel = g.tok === S.tribSel, key = sel ? -1 - g.k : g.k;
+      if (!byStyle.has(key)) byStyle.set(key, { color: sel ? SELECTED : STRENGTH[g.k][1], width: STRENGTH[g.k][2] + (sel ? 2 : 0.6), lines: [] });
+      byStyle.get(key).lines.push(...g.lines);
+    }
+    v.setLines([...byStyle.values(), ...crest]);
+    update3DWater(); // u vlny se toky zeslabí
+  } catch (e) {
+    v.setLines(crest);
+    status(() => tr('Vodní toky DIBAVOD nejsou k dispozici: ', 'DIBAVOD streams are not available: ') + e.message, 'error');
+  }
 }
 /** Hráz ve 3D; v čase zobrazené vlny je v ní průlom (stejný jako v 2D modelu). */
 function update3DDam() {
@@ -909,10 +948,10 @@ function update3DWater() {
   const v = V3.view;
   if (!v?.terrain) return;
   update3DDam();
-  const mode = P().v3water;
+  const mode = P().v3water, D = S.dambreak, wave = mode === 'auto' && !!D?.grid && !!D.z && !!(D.h || D.hmax);
+  v.fadeLines(wave);
   if (mode === 'none') { v.hideWater(); return; }
-  const D = S.dambreak;
-  if (mode === 'auto' && D?.grid && D.z && (D.h || D.hmax)) {
+  if (wave) {
     const tg = v.grid;
     if (V3.surf?.surf.length !== tg.data.length) V3.surf = waveBuffers(tg.data.length);
     if (!V3.maps.has(D.grid)) V3.maps.set(D.grid, waveMap(D.grid, tg, S.damLine));
@@ -1476,11 +1515,12 @@ function resetClimate() {
 }
 /** Vybraná stanice na toku nádrže, nebo null = průtok ze součtu toků. */
 const flowStation = () => S.analogs?.[+P().station] ?? null;
-/** Qa a M-denní průtoky v profilu hráze: ze stanice na toku, jinak ze součtu toků nad hrází. */
+/** Qa a M-denní průtoky v profilu hráze: průměr z říční sítě, rozdělení v čase ze stanice na toku. */
 function siteFlow() {
-  const s = flowStation(), area = +P().area;
-  if (!(area > 0)) return null;
-  return s ? transferCharacteristics(s, area) : S.runoff > 0 ? streamCharacteristics(S.runoff, area) : null;
+  const area = +P().area, s = flowStation();
+  if (!(area > 0) || !S.inflow) return null;
+  const qa = inflowAt(S.inflow.net, S.inflow.seg, area);
+  return qa > 0 ? flowCharacteristics(qa, s) : null;
 }
 /** Po změně stanice nebo plochy: MZP (Q355) a orientační doba plnění z průměru. */
 function updateMzpFromStation() {
@@ -1513,7 +1553,7 @@ async function simulateFill() {
     const areaOf = (v) => { let q = 0; while (q < r.curve.volume.length - 1 && r.curve.volume[q] < v) q++; return r.curve.area[q]; };
     updateFillEstimate();
     const p = P(), c = S.clim ?? TYPICAL;
-    const fs = fillingStatistics({ series, scale: +p.area / s.plocha, target: V, areaOf, release: +p.mzp, rain: monthly(climateMm('rain'), c.rain), evap: monthly(climateMm('evap'), c.evap), basin: +p.area * 1e6 });
+    const fs = fillingStatistics({ series, scale: siteFlow().scale, target: V, areaOf, release: +p.mzp, rain: monthly(climateMm('rain'), c.rain), evap: monthly(climateMm('evap'), c.evap), basin: +p.area * 1e6 });
     set((st) => ({
       fillBusy: false,
       fill: {
@@ -1538,7 +1578,7 @@ async function analyzeTributaries() {
   if (!ok()) return;
   const ds = findDamSegment(net, near, S.damLine, r.footXY);
   const seg = ds?.seg ?? nearestSegment(net, r.footXY);
-  S.runoff = seg >= 0 && net.upArea[seg] > 0 ? net.upQ[seg] / net.upArea[seg] : null; // [m³/s na km²]
+  S.inflow = seg >= 0 ? { net, seg } : null;
   if (!ds) { updateMzpFromStation(); set({ trib: { error: () => tr('Pod hrází není v síti DIBAVOD žádný vodní tok (do 300 m od paty).', 'There is no DIBAVOD stream below the dam (within 300 m of the toe).') } }); return; }
   const sum = tributarySummary(net, ds.seg);
   const local = isLocalStream(S.ws, sum.total, net.tokName[sum.main]);
@@ -1558,49 +1598,34 @@ async function analyzeTributaries() {
   publishTrib();
   if (store.get().v3.open) set3DOverlays();
 }
-export function tribColor(e, sum) {
-  if (e.tok === sum.main) return '#00796b';
-  const f = Math.min(1, Math.log10(1 + 100 * e.area / sum.total) / 2);
-  return `hsl(176, 75%, ${Math.round(55 - 25 * f)}%)`;
-}
 function drawTributaries() {
-  const { net, sum, geoms } = S.trib;
+  const { net, sum, geoms, ds } = S.trib;
   if (S.tribLayer) { map.removeLayer(S.tribLayer); layerCtl.removeLayer(S.tribLayer); }
-  S.tribLayer = L.layerGroup().addTo(map);
-  buildLayerControl();
+  S.tribLayer = L.layerGroup();
   S.tribByTok = new Map();
-  const byTok = new Map();
-  for (const [i, pts] of geoms) {
-    const t = net.tok[i];
-    if (!byTok.has(t)) byTok.set(t, []);
-    byTok.get(t).push(pts.map((p) => toWgs(p[0], p[1]).reverse()));
+  for (const g of groupByStrength(net, geoms)) {
+    const e = sum.toks.get(g.tok), [, color, weight] = STRENGTH[g.k];
+    const lyr = L.polyline(g.lines.map((p, i) => reachLine(g.segs[i], p)), { color, weight, opacity: 1, renderer: tribRenderer }).addTo(S.tribLayer);
+    lyr._baseStyle = { color, weight };
+    lyr.bindTooltip(() => `${streamTip(e.name, g.k)}<br>${e.tok === sum.main ? tr('v profilu hráze', 'at the dam') : tr('v ústí', 'at the mouth')} ${fmt(e.qa, e.qa < 1 ? 3 : 2)} m³/s · ${fmt(e.area, 1)} km² · ${fmt(e.length / 1000, 1)} km`, { sticky: true });
+    lyr.on('click', () => selectTok(g.tok, false));
+    if (!S.tribByTok.has(g.tok)) S.tribByTok.set(g.tok, []);
+    S.tribByTok.get(g.tok).push(lyr);
   }
-  const order = [...byTok.keys()].sort((a, b) => sum.toks.get(a).area - sum.toks.get(b).area);
-  for (const t of order) {
-    const e = sum.toks.get(t);
-    const w = Math.max(0.8, Math.min(3.5, 0.6 * (e.maxOrder - S.trib.minOrder + 1))) * (t === sum.main ? 1.2 : 1);
-    const style = { color: tribColor(e, sum), weight: w, opacity: 0.85, renderer: tribRenderer };
-    const lyr = L.polyline(byTok.get(t), style).addTo(S.tribLayer);
-    lyr._baseStyle = style;
-    lyr.bindTooltip(() => `<b>${esc(streamName(e.name))}</b><br>${tr('v povodí', 'in basin')} ${fmt(e.length / 1000, 1)} km · ${tr('plocha v ústí', 'area at mouth')} ${fmt(e.area, 1)} km² (${fmt(100 * e.area / sum.total, 1)} %)`, { sticky: true });
-    lyr.on('click', () => selectTok(t, false));
-    S.tribByTok.set(t, lyr);
-  }
-  const ds = S.trib.ds;
   L.circleMarker(toWgs(net.mx[ds.seg], net.my[ds.seg]).reverse(), { radius: 5, color: '#c4312b', weight: 2, fillColor: '#fff', fillOpacity: 1, renderer: tribRenderer, pane: 'trib' })
     .bindTooltip(() => tr('profil hráze na síti DIBAVOD', 'dam profile on the DIBAVOD network')).addTo(S.tribLayer);
+  S.tribLayer.addTo(map);
+  buildLayerControl();
 }
+const SELECTED = '#ff7f00';
 function selectTok(t, zoom = true) {
-  const prev = S.tribSel;
-  if (prev != null && S.tribByTok?.has(prev)) S.tribByTok.get(prev).setStyle(S.tribByTok.get(prev)._baseStyle);
-  if (prev === t) { S.tribSel = null; set({ tribSel: null }); return; }
-  S.tribSel = t;
-  set({ tribSel: t });
-  const lyr = S.tribByTok?.get(t);
-  if (lyr) {
-    lyr.setStyle({ color: '#ff7f00', weight: lyr._baseStyle.weight + 2 }).bringToFront();
-    if (zoom) map.fitBounds(lyr.getBounds().pad(0.2), { maxZoom: 14 });
-  }
+  for (const l of S.tribByTok?.get(S.tribSel) ?? []) l.setStyle(l._baseStyle);
+  S.tribSel = S.tribSel === t ? null : t;
+  set({ tribSel: S.tribSel });
+  const own = S.tribByTok?.get(S.tribSel) ?? [];
+  for (const l of own) l.setStyle({ color: SELECTED, weight: l._baseStyle.weight + 2 }).bringToFront();
+  if (own.length && zoom) map.fitBounds(L.featureGroup(own).getBounds().pad(0.2), { maxZoom: 14 });
+  if (store.get().v3.open) draw3DLines();
 }
 async function findBasinStations() {
   const { net, sum, geoms, ds } = S.trib, ok = current();
@@ -1629,6 +1654,7 @@ async function findBasinStations() {
 /** Souhrn přítoků pro rozhraní (strom toků s Qa a vodoměrné stanice). */
 function publishTrib() {
   const { sum, ds, stations = [], minOrder } = S.trib;
+  sum.toks.get(sum.main).qa = siteFlow()?.qa ?? sum.qa; // tok hráze má ve stromu týž průtok, s jakým počítá plnění
   const toks = [...sum.toks.values()];
   set({
     trib: {
@@ -2084,7 +2110,7 @@ export const engine = {
   // scénář
   exportScenario, importScenario, copyLink,
   // sonda, 3D, přehrávač
-  setProbeMode, clearProbes, attach3D, open3D: () => open3D(), close3D, viewDam, set3DTexture, set3DOverlays, update3DWater, setExaggeration,
+  toggleRivers, setProbeMode, clearProbes, attach3D, open3D: () => open3D(), close3D, viewDam, set3DTexture, draw3DLines, update3DWater, setExaggeration,
   togglePlayback, seek,
   clearCache, setLang,
 };

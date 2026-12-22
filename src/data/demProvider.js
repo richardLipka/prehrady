@@ -18,11 +18,11 @@ const SERVICES = {
 };
 
 /** Pro zvolené rozlišení vybere zdroj: 2 m a méně DMR 5G, jinak DMR 4G (5 m, server převzorkuje). */
-export function serviceFor(res) {
+function serviceFor(res) {
   return res < 5 ? 'dmr5g' : 'dmr4g';
 }
 
-export function tileUrl(service, res, tx, ty) {
+function tileUrl(service, res, tx, ty) {
   const S = TILE * res;
   const xmin = tx * S, ymin = ty * S;
   const p = new URLSearchParams({
@@ -83,7 +83,7 @@ export async function fetchWithRetry(url, { tries = 4, delay = 500, timeout = 90
 }
 
 /** Stáhne surovou odpověď bsq (bez mezipaměti). */
-export async function defaultFetchBytes(url) {
+async function defaultFetchBytes(url) {
   return fetchWithRetry(url);
 }
 
@@ -91,7 +91,7 @@ export async function defaultFetchBytes(url) {
  * Výchozí načtení dlaždice: v prohlížeči přes komprimovanou mezipaměť se stropem
  * (tileCache.js), jinde (Node bez Cache API) čisté stažení.
  */
-export async function defaultLoadTile(url) {
+async function defaultLoadTile(url) {
   const download = async (u) => decodeBsq(await defaultFetchBytes(u));
   return tileCacheAvailable() ? cachedTile(url, TILE, download) : download(url);
 }

@@ -360,7 +360,7 @@ export function shoreBand(terrain, fine, depth, z, h, edge, o = {}) {
 }
 
 /** Spojí úsečky se společnými konci do lomených čar. */
-export function chain(segs) {
+function chain(segs) {
   const key = (p) => `${Math.round(p[0] * 100)},${Math.round(p[1] * 100)}`;
   const ends = new Map();
   segs.forEach((s, k) => {

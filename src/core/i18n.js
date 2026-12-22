@@ -8,9 +8,8 @@
 // dalších textů a projde zprávou i chybou. Rozhraní ho při vykreslení rozbalí přes say(), takže
 // přepnutí jazyka přeloží i to, co už je na obrazovce.
 let lang = 'cs';
-export const LANGS = ['cs', 'en'];
+const LANGS = ['cs', 'en'];
 const OPEN = '\uE000', SEP = '\uE001', CLOSE = '\uE002'; // znaky pro vlastní užití, v textech se nevyskytují
-export const getLang = () => lang;
 export function setLangCore(l) { lang = l === 'both' || LANGS.includes(l) ? l : 'cs'; }
 /** Text v aktuálním jazyce; anglická varianta chybí → česká. */
 export const t = (cs, en) => (en == null ? cs : lang === 'both' ? OPEN + cs + SEP + en + CLOSE : lang === 'en' ? en : cs);

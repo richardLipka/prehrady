@@ -31,7 +31,7 @@ function inRing(x, y, r) {
 const inPolys = (x, y, polys) => polys.some((rings) => inRing(x, y, rings[0]) && !rings.slice(1).some((h) => inRing(x, y, h)));
 
 /** Druhy budov ZABAGED, které se v seznamu zvýrazní jako významné (veřejné, kritická infrastruktura). */
-export const VYZNAMNE = /škol|nemoc|zdravot|sociál|hasič|polic|kostel|modlit|kaple|pošt|správní|soud|úřad|rozvodn|transformovn|čerpací stanice|vodojem|úpravn|čistírn|elektrárn|nádraž|divadl|muze|knihovn|sport|hotel|domov/i;
+const VYZNAMNE = /škol|nemoc|zdravot|sociál|hasič|polic|kostel|modlit|kaple|pošt|správní|soud|úřad|rozvodn|transformovn|čerpací stanice|vodojem|úpravn|čistírn|elektrárn|nádraž|divadl|muze|knihovn|sport|hotel|domov/i;
 const VYZNAMNE_RUIAN = new Set([5, 9, 11, 14, 15, 16, 17, 28]);
 const B = 200; // velikost buňky pomocného indexu pro přiřazení ZABAGED → RÚIAN [m]
 

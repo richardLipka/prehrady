@@ -39,7 +39,7 @@ const DAM = 2, SEEN = 1, FROM = 8;
  *   nádrže k ní, na níž voda vystoupala na přelivnou hladinu (tam se odtok dá uzavřít);
  *   určí se jen s `o.levels`
  */
-export function priorityFlood(grid, state, seeds, o) {
+function priorityFlood(grid, state, seeds, o) {
   const { width: W, height: H, data: z } = grid;
   const levels = o.levels;
   const heap = new MinHeap(4096);

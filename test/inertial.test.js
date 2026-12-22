@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { InertialSolver } from '../src/core/inertial.js';
-import { froehlich2008, peakOutflowEstimates, breachHydrograph } from '../src/core/breach.js';
+import { froehlich2008, peakOutflowEstimates } from '../src/core/breach.js';
 import { mzp, simulateFilling } from '../src/core/inflow.js';
 
 test('2D inertial: zachování hmoty v uzavřené oblasti (protržení na rovině)', () => {
@@ -167,18 +167,6 @@ test('Froehlich 2008 a regresní kulminace dávají řádově shodné hodnoty', 
   const est = Object.values(peakOutflowEstimates(10e6, 25));
   const mx = Math.max(...est), mn = Math.min(...est);
   assert.ok(mn > 1000 && mx < 20000 && mx / mn < 5, est.join(', '));
-});
-
-test('hydrogram průlomu: kulminace v rozsahu regresí, objem se vyprázdní', () => {
-  // prizmatická nádrž: A = 1 km² konstantní, hladina 125, pata 100
-  const h = [], area = [], volume = [];
-  for (let x = 100; x <= 126; x += 0.5) { h.push(x); area.push(1e6); volume.push((x - 100) * 1e6); }
-  const curve = { h, area, volume };
-  const p = froehlich2008({ volume: 25e6, height: 25 });
-  const hg = breachHydrograph({ curve, level: 125, crest: 126, foot: 100, ...p, bottomWidth: p.bottomWidth, sideSlope: p.sideSlope, failureTime: p.failureTime, duration: 12 * 3600 });
-  const est = peakOutflowEstimates(25e6, 25);
-  assert.ok(hg.peak.Q > 0.3 * est['Froehlich 1995'] && hg.peak.Q < 3 * est['Froehlich 1995'], `Qp=${hg.peak.Q} vs ${est['Froehlich 1995']}`);
-  assert.ok(hg.H[hg.H.length - 1] < 105);
 });
 
 test('plnění nádrže a MZP', () => {

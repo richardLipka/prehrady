@@ -1,6 +1,6 @@
 {
   "name": "prehrady-cr",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "license": "MIT",
   "author": "Richard Lipka (https://home.zcu.cz/~lipka/)",
@@ -10,7 +10,7 @@
     "dev": "vite",
     "build": "vite build",
     "test": "node --test \"test/**/*.test.js\"",
-    "validate": "node tools/validate-reservoirs.mjs",
+    "validate": "node tools/verify-level.mjs",
     "prepare-data": "python tools/prepare_data.py",
     "preview": "vite preview"
   },

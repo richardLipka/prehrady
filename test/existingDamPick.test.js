@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickDamLine, pickNamedDam, referenceVolume, damTouchesWater, valleyFloor, DAM_WATER_GAP } from '../src/core/existingDam.js';
+import { pickDamLine, pickNamedDam, damTouchesWater, valleyFloor, DAM_WATER_GAP } from '../src/core/existingDam.js';
+import { a05Reference } from '../src/core/a05.js';
 import { pickWaterBody } from '../src/core/damFromWater.js';
 import { applyPatch } from '../src/data/demProvider.js';
 import { Grid } from '../src/core/grid.js';
@@ -45,8 +46,8 @@ test('údolí pod hrází: nejnižší terén 40–120 m od osy, bez jednotlivý
 });
 
 test('referenční objem: nekonzistentní prostory A05 → celkový objem', () => {
-  assert.equal(referenceVolume({ kota_zas: 300, obj_stal: 1, obj_zas: 2, obj_celk: 3 }).volume, 3e6);
-  const r = referenceVolume({ kota_zas: 253, kota_ovl: 0, obj_stal: 1.29, obj_zas: 1.2, obj_celk: 1.29 });
+  assert.equal(a05Reference({ kota_zas: 300, obj_stal: 1, obj_zas: 2, obj_celk: 3 }).ref.volume, 3e6);
+  const r = a05Reference({ kota_zas: 253, kota_ovl: 0, obj_stal: 1.29, obj_zas: 1.2, obj_celk: 1.29 }).ref;
   assert.equal(r.volume, 1.29e6);
   assert.equal(r.level, 253);
   assert.match(r.what, /odporují/);

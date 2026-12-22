@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hazardClass, floodIntensity, floodIntensityEnvelope, seriesAt, describeSeries } from '../src/core/hazard.js';
+import { hazardClass, floodIntensityEnvelope, seriesAt, describeSeries } from '../src/core/hazard.js';
 import { Grid } from '../src/core/grid.js';
 import { createLineTracker, addLines, lineStates } from '../src/core/lineTracker.js';
 import { InertialSolver } from '../src/core/inertial.js';
@@ -17,9 +17,8 @@ test('třídy ohrožení AIDR 7-3 (tab. 2)', () => {
 });
 
 test('intenzita povodně (VÚV TGM 2023, vztah 5.1)', () => {
-  assert.equal(floodIntensity(0, 3), 0);
-  assert.equal(floodIntensity(1.2, 0.8), 1.2);
-  assert.equal(floodIntensity(1.2, 2), 2.4);
+  assert.equal(floodIntensityEnvelope(0, 3), 0);
+  assert.equal(floodIntensityEnvelope(1.2, 0.96), 1.2);
   assert.equal(floodIntensityEnvelope(1.2, 2.4), 2.4);
 });
 

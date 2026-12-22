@@ -3,7 +3,7 @@
 // takže plocha buňky je přesně res². Zobrazení v mapě je ve WGS84 / Web Mercator.
 import proj4 from 'proj4';
 
-export const EPSG5514 =
+const EPSG5514 =
   '+proj=krovak +lat_0=49.5 +lon_0=24.83333333333333 +alpha=30.28813972222222 ' +
   '+k=0.9999 +x_0=0 +y_0=0 +ellps=bessel ' +
   '+towgs84=570.8,85.7,462.8,4.998,1.587,5.261,3.56 +units=m +no_defs';

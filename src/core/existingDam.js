@@ -117,14 +117,9 @@ function discDike([x, y], rad, top, sill = null, res = 5) {
 }
 
 /** Prodlouží linii o ext metrů na obou koncích (zavázání do svahů). */
-export function extendLine(p, ext = 30) {
+function extendLine(p, ext = 30) {
   const e = (u, v) => { const L = Math.hypot(u[0] - v[0], u[1] - v[1]) || 1; return [u[0] + (u[0] - v[0]) / L * ext, u[1] + (u[1] - v[1]) / L * ext]; };
   return [e(p[0], p[1]), ...p, e(p[p.length - 1], p[p.length - 2])];
-}
-
-/** Referenční hladina a objem z údajů A05 (mil. m³ → m³). */
-export function referenceVolume(n) {
-  return a05Reference(n).ref;
 }
 
 /** Pás kolem osy hráze (koruna a líce), který se při zarovnání hladiny nemění. */

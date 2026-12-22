@@ -16,7 +16,7 @@ import { t as tr, fail } from '../core/i18n.js';
 
 const CACHE = 'dem-v3';
 const OLD_CACHES = ['dem-tiles-v1', 'dem-v2'];
-export const CACHE_LIMIT = 300e6; // bajtů na disku
+const CACHE_LIMIT = 300e6; // bajtů na disku
 const TOUCH_AFTER = 864e5; // čas použití se přepisuje nejvýš jednou denně
 const MAGIC = 0x444d5233; // 'DMR3'
 const STEPS = 1000; // dílků na metr
@@ -133,7 +133,7 @@ function scheduleEvict() {
 }
 
 /** Smaže nejdéle nepoužité dlaždice nad strop. Vrací {count, bytes} po úklidu. */
-export async function evict(limit = CACHE_LIMIT) {
+async function evict(limit = CACHE_LIMIT) {
   const run = async () => {
     const cache = await openCache();
     const keys = await cache.keys();

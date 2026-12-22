@@ -1,7 +1,8 @@
 // Panely postupu: 1 hráz → 2 nádrž → 3 dopady → 4 přítok a plnění → 5 protržení.
 import { Fragment, useMemo, useState } from 'react';
 import { useApp, store, LIMITS, validParam } from '../store.js';
-import { engine, isStale, fmt, fmtDur, fmtKm, tribColor } from '../engine.js';
+import { engine, isStale, fmt, fmtDur, fmtKm } from '../engine.js';
+import { strengthColor } from '../streams.js';
 import { atLevel } from '../../core/reservoir.js';
 import { HAZARD_CLASSES } from '../../core/hazard.js';
 import { damType, roadType } from '../../core/codeLists.js';
@@ -463,8 +464,8 @@ export function FillPanel() {
       <Tributaries />
       <h3>{tr('Plnění nádrže', 'Reservoir filling')}</h3>
       <div className="grid2 first-wide">
-        <Field k="station" label={tr('Odkud vzít průtok', 'Source of the inflow')} onChange={engine.stationChanged} help={tr('Nabízejí se jen stanice, které měří tok nádrže: v jejím povodí nebo pod hrází. Jejich průtoky se přenesou poměrem ploch povodí.', 'Only stations gauging the reservoir stream are offered: in its basin or below the dam. Their flows are transferred by the ratio of catchment areas.')}>
-          <option value="-1">{tr('Součet toků nad hrází (průměr ČHMÚ)', 'Sum of the streams above the dam (ČHMÚ mean)')}</option>
+        <Field k="station" label={tr('Průběh průtoku podle stanice', 'Flow variation from station')} onChange={engine.stationChanged} help={tr('Průměrný průtok dává říční síť. Stanice k němu dodá denní řadu a malé průtoky. Nabízejí se jen stanice, které měří tok nádrže: v jejím povodí nebo pod hrází.', 'The river network gives the mean flow. The station adds the daily series and the low flows. Only stations gauging the reservoir stream are offered: in its basin or below the dam.')}>
+          <option value="-1">{tr('bez stanice, jen průměrný průtok', 'no station, mean flow only')}</option>
           {analogs.map((s, i) => <option key={s.id} value={i}>{s.below ? tr('pod hrází: ', 'below the dam: ') : ''}{s.nazev} ({s.tok}), {fmt(s.plocha, 0)} km², {fmt(s.distKm, 0)} km{s.daily ? '' : tr(' – bez denní řady', ' – no daily series')}</option>)}
         </Field>
         <Field k="area" label={tr('Plocha povodí v profilu [km²]', 'Catchment area at the profile [km²]')} type="number" step="0.1" onChange={engine.areaChanged} />
@@ -482,9 +483,8 @@ export function FillPanel() {
       )}
       {fill && (
         <Stats rows={[
-          fill.qaStation != null
-            ? [tr('Qa stanice / v profilu', 'Qa station / at the profile'), `${fmt(fill.qaStation, 3)} / ${fmt(fill.qaSite, 3)} m³/s`]
-            : [tr('Qa v profilu (součet toků)', 'Qa at the profile (sum of streams)'), `${fmt(fill.qaSite, 3)} m³/s`],
+          [tr('Průměrný přítok Qa v profilu', 'Mean inflow Qa at the profile'), `${fmt(fill.qaSite, 3)} m³/s`],
+          ...(fill.qaStation != null ? [[tr('Qa vybrané stanice', 'Qa of the selected station'), `${fmt(fill.qaStation, 3)} m³/s`]] : []),
           [fill.qaStation != null ? tr('Q355 v profilu', 'Q355 at the profile') : tr('Q355 v profilu (obvyklý podíl z Qa)', 'Q355 at the profile (typical share of Qa)'), `${fmt(fill.q355, 3)} m³/s`],
         ]} />
       )}
@@ -526,7 +526,7 @@ function Tributaries() {
       <p className="hint">
         {tr('Hráz přehrazuje tok', 'The dam crosses the stream')} <b>{main}</b>{t.crossing ? (main.endsWith('.') ? '' : '.') : tr(` (osa síť nekříží, nejbližší úsek ${fmt(t.dist)} m).`, ` (the axis does not cross the network, nearest reach ${fmt(t.dist)} m).`)}{' '}
         {tr('Povodí podle DIBAVOD', 'DIBAVOD basin')} <b>{fmt(t.total, 1)} km²</b>{t.wsArea ? ` (ČHMÚ ${fmt(t.wsArea, 1)} km²)` : ''}, {tr(`${t.count} toků (${t.named} pojmenovaných), ${fmt(t.totalLen / 1000, 0)} km koryt.`, `${t.count} streams (${t.named} named), ${fmt(t.totalLen / 1000, 0)} km of channels.`)}
-        {tr(` Qa přítoků je součet odtoku z vodních útvarů ČHMÚ (průměr ${fmt(sum.qa / sum.total * 1000, 1)} l/s/km²).`, ` Tributary Qa is the summed runoff of ČHMÚ water bodies (mean ${fmt(sum.qa / sum.total * 1000, 1)} l/s/km²).`)}
+        {tr(' Qa je průtok toku v jeho ústí a přítoky pod ním už obsahuje, nesčítá se s nimi.', ' Qa is the flow of the stream at its mouth. It already includes the tributaries listed below it, do not add them up.')}
         {t.minOrder > 1 ? tr(` V mapě jen toky od ${t.minOrder}. řádu (Strahler).`, ` The map shows only streams of order ${t.minOrder} and higher (Strahler).`) : ''}
       </p>
       <div className="trib">
@@ -547,7 +547,7 @@ function TribRow({ e, c }) {
   const { sum, sel } = c;
   return (
     <span className={`t-row${e.tok === sum.main ? ' t-main' : ''}${sel === e.tok ? ' sel' : ''}`}>
-      <span><i className="sw" style={{ background: tribColor(e, sum) }} />{streamName(e.name)}</span>
+      <span><i className="sw" style={{ background: strengthColor(e.qa) }} />{streamName(e.name)}</span>
       <span>{fmt(e.length / 1000, 1)}</span><span>{fmt(e.area, 1)}</span>
       <span>{fmt(100 * e.area / sum.total, e.area / sum.total < 0.1 ? 1 : 0)}</span>
       <span>{fmt(e.qa, e.qa < 1 ? 3 : 2)}</span>

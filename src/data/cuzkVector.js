@@ -9,7 +9,7 @@ import { t as tr, fail } from '../core/i18n.js';
 const BASE = 'https://ags.cuzk.gov.cz/arcgis/rest/services';
 
 /** Vybrané vrstvy (id podle služby, ověřeno 12/2026). */
-export const LAYERS = {
+const LAYERS = {
   // RÚIAN
   stavebniObjekt: { svc: 'RUIAN', id: 3, fields: 'kod,typstavebnihoobjektukod,zpusobvyuzitikod,cisladomovni,castobce,pocetbytu,pocetpodlazi' },
   adresniMisto: { svc: 'RUIAN', id: 1, fields: 'kod,cislodomovni,stavebniobjekt' },

@@ -46,7 +46,7 @@ export function areaByMunicipality(obce, grid, depth, arrival = null) {
 }
 
 /** Kategorie hloubky / ohrožení (orientačně dle metodiky map povodňového ohrožení). */
-export function depthClass(d) {
+function depthClass(d) {
   if (!(d > 0)) return 0;
   if (d < 0.5) return 1;
   if (d < 1.5) return 2;

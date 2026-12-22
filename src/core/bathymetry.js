@@ -234,7 +234,7 @@ export function drainShape(f, W, H) {
  * Vyhlubované buňky (t > 0, s > 0) a logaritmy obou veličin. Kalibrace počítá pole hloubek
  * tisíckrát a voda bývá jen zlomek obálky nádrže; pole se uloží k `f`.
  */
-export function wetCells(f) {
+function wetCells(f) {
   if (f.wet?.t === f.t && f.wet?.s === f.s) return f.wet;
   const { t, s } = f;
   let n = 0;
@@ -246,7 +246,7 @@ export function wetCells(f) {
 }
 
 /** Hloubky d = Dd · t^a · s^b (jen ve vyhlubovaných buňkách, jinde zůstává `out` beze změny). */
-export function depthField(f, Dd, a, b, out) {
+function depthField(f, Dd, a, b, out) {
   const { idx, lt, ls } = wetCells(f);
   for (let k = 0; k < idx.length; k++) out[idx[k]] = Dd * Math.exp(a * lt[k] + b * ls[k]);
   return out;

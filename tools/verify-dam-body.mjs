@@ -1,4 +1,4 @@
-// Ověření modelu tělesa hráze (src/core/damBody.js) na skutečných hrázích (docs/01, 4.6).
+// Ověření modelu tělesa hráze (src/core/damBody.js) na skutečných hrázích (docs/model.md, kap. 6).
 //
 // 1. V řezech po 4 m kolmo k ose ze ZABAGED změří v DMR 5G (2 m) šířku koruny a sklon vzdušního
 //    líce (návodní je pod vodou). Mediány porovná s modelem; typ hráze je z DIBAVOD A05.

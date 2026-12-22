@@ -111,9 +111,9 @@ export function flattenWater(z, inside, o = {}) {
 }
 
 /** Rozdíl dolního kvartilu břehové izočáry a mediánu polygonu, od něhož je hladina snížená [m]. */
-export const DRAWDOWN = 0.8;
+const DRAWDOWN = 0.8;
 /** Největší 2. diference výšek interpolované hladiny na 5 m mřížce [m]. */
-export const PLANAR = 0.01;
+const PLANAR = 0.01;
 
 /**
  * Výšky DMR na hranici polygonu vodní plochy – břehová izočára hladiny, při níž byla vodní

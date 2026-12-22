@@ -1,4 +1,4 @@
-// Nezávislé ověření hladiny a objemu modelu u existujících nádrží (docs/06, kap. 7).
+// Nezávislé ověření hladiny a objemu modelu u existujících nádrží (docs/model.md, kap. 12).
 //
 // Zátopu i objem spočte jinou cestou než aplikace a výsledky porovná:
 //  A) zátopa: prosté šíření ze semínka po buňkách pod hladinou × priority-flood,

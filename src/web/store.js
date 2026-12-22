@@ -26,9 +26,9 @@ function setPageLang(l) {
 }
 const LANG0 = initialLang();
 setPageLang(LANG0);
-export const readyText = () => t('Připraveno. Nakreslete hráz do mapy, nebo vyberte existující nádrž.', 'Ready. Draw a dam on the map or pick an existing reservoir.');
+const readyText = () => t('Připraveno. Nakreslete hráz do mapy, nebo vyberte existující nádrž.', 'Ready. Draw a dam on the map or pick an existing reservoir.');
 
-export function createStore(initial) {
+function createStore(initial) {
   let state = initial;
   const listeners = new Set();
   return {
@@ -72,6 +72,7 @@ export const store = createStore({
   lang: LANG0,
   status: { text: readyText, kind: 'info' }, // text smí být funkce – složí se až při vykreslení (say)
   tab: 'new',             // 'new' = navržená hráz, 'existing' = existující nádrž
+  streams: { map: false, rivers: false }, // jsou v mapě toky (legenda), je zapnutá vrstva všech toků
   drawing: false, nPts: 0,
   profile: null,          // { prof, an, fixed } nebo { error }
   nadrze: null,           // seznam existujících nádrží (A05), null = načítá se

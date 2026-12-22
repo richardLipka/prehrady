@@ -15,9 +15,10 @@
 // Bez konvektivního členu schéma nezná kritický průtok: průlomem by pustilo až asi třikrát
 // víc, než je fyzikálně možné, a v bystřinném proudění (Fr > 1) se rozkmitá. Tok hranou proto
 // omezuje capFlow a kladnost hloubek hlídá poměrné zmenšení odtoků z buňky. Srovnání
-// s úplnými rovnicemi mělké vody: docs/05-vlna-ohrozeni-nejistoty.md, kap. 1.
+// s úplnými rovnicemi mělké vody: docs/model.md, kap. 10.
 //
-// Výpočet běží jen v "aktivní" obálce mokrých buněk, takže na začátku je velmi rychlý.
+// V každém řádku mřížky se počítá jen úsek kolem vody (this.lo, this.hi). Vlna v křivolakém údolí
+// vyplní jen malou část obdélníku, který ji obklopuje.
 
 import { openEdges, NO_DATA } from './openEdges.js';
 
@@ -104,19 +105,37 @@ export class InertialSolver {
       if (this.h[i] > 0) { this.initialWet[i] = 1; this.fromRest[i] = 1; this.hmax[i] = this.h[i]; if (this.h[i] > hm) hm = this.h[i]; }
     }
     this.hMaxActive = hm;
-    this._bbox();
+    this._spans();
   }
 
-  /** Obálka mokrých buněk + okraj 2 buňky. */
-  _bbox() {
+  /** Aktivní úseky řádků podle vody, průlomů a zdrojů. */
+  _spans() {
     const { W, H, h } = this;
-    let c0 = W, c1 = -1, r0 = H, r1 = -1;
-    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
-      if (h[r * W + c] > 0) { if (c < c0) c0 = c; if (c > c1) c1 = c; if (r < r0) r0 = r; if (r > r1) r1 = r; }
+    this.lo = new Int32Array(H).fill(W); this.hi = new Int32Array(H).fill(-1); // sloupce, které se v řádku počítají
+    this.r0 = H; this.r1 = -1;
+    const w0 = this.w0 = new Int32Array(H).fill(W), w1 = this.w1 = new Int32Array(H).fill(-1); // krajní mokré sloupce
+    const add = (i) => { const c = i % W, r = (i - c) / W; if (c < w0[r]) w0[r] = c; if (c > w1[r]) w1[r] = c; };
+    for (let i = 0; i < W * H; i++) if (h[i] > 0) add(i);
+    for (const s of this.sources) add(s.cell);
+    for (const b of this.breaches) for (const c of b.cells) add(c);
+    this._grow(0, H - 1);
+  }
+  /**
+   * Rozšíří úseky o 2 buňky kolem vody v řádku i v sousedních řádcích; dál se voda za krok nedostane.
+   * Úseky se nezmenšují, aby se na hranách vyschlých buněk vynuloval průtok.
+   */
+  _grow(a, b) {
+    const { W, H, lo, hi, w0, w1 } = this;
+    for (let r = a; r <= b; r++) {
+      if (w1[r] < 0) continue;
+      const c0 = Math.max(0, w0[r] - 2), c1 = Math.min(W - 1, w1[r] + 2);
+      for (let k = Math.max(0, r - 1); k <= r + 1 && k < H; k++) {
+        if (c0 < lo[k]) lo[k] = c0;
+        if (c1 > hi[k]) hi[k] = c1;
+        if (k < this.r0) this.r0 = k;
+        if (k > this.r1) this.r1 = k;
+      }
     }
-    for (const s of this.sources) { const c = s.cell % W, r = (s.cell - c) / W; c0 = Math.min(c0, c); c1 = Math.max(c1, c); r0 = Math.min(r0, r); r1 = Math.max(r1, r); }
-    for (const b of this.breaches) for (const cell of b.cells) { const c = cell % W, r = (cell - c) / W; c0 = Math.min(c0, c); c1 = Math.max(c1, c); r0 = Math.min(r0, r); r1 = Math.max(r1, r); }
-    this.act = c1 < 0 ? [0, -1, 0, -1] : [Math.max(0, c0 - 2), Math.min(W - 1, c1 + 2), Math.max(0, r0 - 2), Math.min(H - 1, r1 + 2)];
   }
 
   /**
@@ -126,11 +145,11 @@ export class InertialSolver {
   addBreach(b) {
     this.breaches.push({ ...b, zStart: Float32Array.from(b.cells, (c) => this.z[c]), t0: b.t0 ?? 0 });
     for (const c of b.cells) this.fromRest[c] = 1;
-    this._bbox();
+    this._spans();
   }
 
   /** Bodový přítok: Q(t) [m³/s]. */
-  addSource(cell, Qfn) { this.sources.push({ cell, Q: Qfn }); this._bbox(); }
+  addSource(cell, Qfn) { this.sources.push({ cell, Q: Qfn }); this._spans(); }
 
   /**
    * Rychlost ve středech buněk (x k východu, y k severu) [m/s] – pro snímky a šipky proudění.
@@ -158,7 +177,7 @@ export class InertialSolver {
 
   /** Jeden časový krok; vrací Δt. */
   step(dtMax = 10) {
-    const { W, H, dx, z, h, qx, qy, theta, hmin, fromRest } = this;
+    const { W, H, dx, z, h, qx, qy, theta, hmin, fromRest, lo, hi } = this;
     let dt = Math.min(dtMax, this.alpha * dx / Math.sqrt(g * Math.max(this.hMaxActive, 0.01)));
     if (this.waveSpeed > 0) dt = Math.min(dt, WAVE_CFL * dx / this.waveSpeed);
     const t = this.t;
@@ -167,13 +186,13 @@ export class InertialSolver {
       const f = b.tf > 0 ? Math.min(1, Math.max(0, (t + dt - b.t0) / b.tf)) : (t + dt >= b.t0 ? 1 : 0);
       for (let k = 0; k < b.cells.length; k++) z[b.cells[k]] = b.zStart[k] + f * (b.zEnd[k] - b.zStart[k]);
     }
-    const [c0, c1, r0, r1] = this.act;
-    if (c1 < c0) { this.t += dt; return dt; }
+    const { r0, r1 } = this;
+    if (r1 < r0) { this.t += dt; return dt; }
     const n2 = this.n2, n2c = this.n2c;
     // --- průtoky ve směru x (hrana i mezi sloupci i-1 a i)
     for (let r = r0; r <= r1; r++) {
       const row = r * W, frow = r * (W + 1);
-      for (let i = c0; i <= c1 + 1; i++) {
+      for (let i = lo[r], end = hi[r] + 1; i <= end; i++) {
         const f = frow + i;
         if (i === 0 || i === W) continue; // kraj sítě, viz volné okraje
         const a = row + i - 1, b = a + 1;
@@ -192,10 +211,10 @@ export class InertialSolver {
     }
     // --- průtoky ve směru y (hrana j mezi řádky j-1 (sever) a j (jih)), kladně k jihu
     for (let j = r0; j <= r1 + 1; j++) {
-      const frow = j * W;
-      for (let c = c0; c <= c1; c++) {
+      if (j === 0 || j === H) continue;
+      const frow = j * W, c1 = Math.max(hi[j - 1], hi[j]);
+      for (let c = Math.min(lo[j - 1], lo[j]); c <= c1; c++) {
         const f = frow + c;
-        if (j === 0 || j === H) continue;
         const a = (j - 1) * W + c, b = a + W;
         const za = z[a], zb = z[b], ea = za + h[a], eb = zb + h[b];
         const hf = (ea > eb ? ea : eb) - (za > zb ? za : zb);
@@ -224,7 +243,7 @@ export class InertialSolver {
     const k = dt / dx, hDeep = 0.15 * this.hMaxActive; // mělčí voda krok neurčí (v ≤ √(g·h) na hranu)
     let wave = 0;
     for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) {
+      for (let c = lo[r], c1 = hi[r]; c <= c1; c++) {
         const i = r * W + c, hc = h[i];
         if (!(hc > DRY)) continue;
         const fx = r * (W + 1) + c, fy = r * W + c;
@@ -244,10 +263,11 @@ export class InertialSolver {
     }
     this.waveSpeed = wave;
     // --- kontinuita
-    let hm = 0, nc0 = W, nc1 = -1, nr0 = H, nr1 = -1, out = 0, gone = 0;
-    const tArr = t + dt, ad = this.arrivalDepth;
+    let hm = 0, out = 0, gone = 0;
+    const tArr = t + dt, ad = this.arrivalDepth, { hmax, initialWet, tPeak, arrival, wetTime, vDepth, vCap, vmax, vxAtMax, vyAtMax, hvmax, w0, w1 } = this;
     for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) {
+      let first = W, last = -1;
+      for (let c = lo[r], c1 = hi[r]; c <= c1; c++) {
         const i = r * W + c;
         const fx = r * (W + 1) + c, fy = r * W + c;
         let hn = h[i] + k * (qx[fx] - qx[fx + 1] + qy[fy] - qy[fy + W]);
@@ -259,35 +279,33 @@ export class InertialSolver {
         h[i] = hn;
         if (hn > 0) {
           if (hn > hm) hm = hn;
-          if (hn > this.hmax[i]) { this.hmax[i] = hn; if (!this.initialWet[i]) this.tPeak[i] = tArr; }
-          if (hn > ad && !this.initialWet[i]) {
-            if (this.arrival[i] !== this.arrival[i]) this.arrival[i] = tArr;
-            this.wetTime[i] += dt;
+          if (hn > hmax[i]) { hmax[i] = hn; if (!initialWet[i]) tPeak[i] = tArr; }
+          if (hn > ad && !initialWet[i]) {
+            if (arrival[i] !== arrival[i]) arrival[i] = tArr;
+            wetTime[i] += dt;
           }
-          if (hn > this.vDepth && !this.initialWet[i]) {
+          if (hn > vDepth && !initialWet[i]) {
             // rychlost ve středu buňky z průtoků na hranách
             const ux = 0.5 * (qx[fx] + qx[fx + 1]) / hn, uy = -0.5 * (qy[fy] + qy[fy + W]) / hn; // y kladně k severu
             let sp = Math.sqrt(ux * ux + uy * uy);
-            if (sp > this.vCap) sp = this.vCap;
-            if (sp > this.vmax[i]) { this.vmax[i] = sp; this.vxAtMax[i] = ux; this.vyAtMax[i] = uy; }
+            if (sp > vCap) sp = vCap;
+            if (sp > vmax[i]) { vmax[i] = sp; vxAtMax[i] = ux; vyAtMax[i] = uy; }
             const hv = hn * sp;
-            if (hv > this.hvmax[i]) this.hvmax[i] = hv;
+            if (hv > hvmax[i]) hvmax[i] = hv;
           }
-          if (c < nc0) nc0 = c; if (c > nc1) nc1 = c; if (r < nr0) nr0 = r; if (r > nr1) nr1 = r;
+          if (last < 0) first = c;
+          last = c;
         }
       }
+      w0[r] = first; w1[r] = last;
     }
     if (this.boundary === 'open') {
       for (let r = r0; r <= r1; r++) out += -qx[r * (W + 1)] + qx[r * (W + 1) + W];
-      for (let c = c0; c <= c1; c++) out += -qy[c] + qy[H * W + c];
+      for (let c = 0; c < W; c++) out += -qy[c] + qy[H * W + c];
       this.outflowVolume += out * dx * dt + gone * dx * dx;
     }
     this.hMaxActive = hm;
-    // rozšíření aktivní oblasti (o 2 buňky kolem mokra + průlomy a zdroje)
-    if (nc1 >= 0) {
-      this.act = [Math.max(0, Math.min(nc0 - 2, c0)), Math.min(W - 1, Math.max(nc1 + 2, c1)),
-        Math.max(0, Math.min(nr0 - 2, r0)), Math.min(H - 1, Math.max(nr1 + 2, r1))];
-    }
+    this._grow(r0, r1);
     this.t += dt;
     return dt;
   }

@@ -3,7 +3,7 @@
 // z okolních stanic skládá místní přímka hodnota × výška vážená vzdáleností.
 import { distKm } from './inflow.js';
 
-export const MONTH_DAYS = [31, 28.25, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const MONTH_DAYS = [31, 28.25, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 /** Průměr stanic ČHMÚ, když podklad pro místo chybí: déšť a výpar po měsících [mm]. */
 export const TYPICAL = {
   rain: [45, 38, 48, 40, 72, 84, 92, 79, 61, 50, 46, 47],
@@ -46,7 +46,7 @@ export const oudin = (lat, month, t) => Math.max(0, skyRadiation(lat, month) / 2
  * Výpar z vodní hladiny = tento násobek Oudinova vzorce: mediány poměrů k měření výparoměry ČHMÚ
  * (28 stanic, duben–říjen). V listopadu až březnu se neměří, tam zůstává vzorec beze změny.
  */
-export const PAN_FACTOR = [1, 1, 1, 0.97, 0.84, 0.80, 0.84, 0.92, 0.98, 1.06, 1, 1];
+const PAN_FACTOR = [1, 1, 1, 0.97, 0.84, 0.80, 0.84, 0.92, 0.98, 1.06, 1, 1];
 const RAIN = { n: 10, trust: 2e4, slope: (_, v) => 0.0007 * v }; // s výškou přibývá asi 7 % na 100 m
 const TEMP = { n: 10, trust: 2e4, slope: () => -0.0058 }; // a ubývá 0,58 °C
 

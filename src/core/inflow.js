@@ -1,8 +1,8 @@
 // Přítok do nádrže a doba plnění.
 //
-// Měří-li tok nádrže vodoměrná stanice (v povodí nebo pod hrází), průtoky se přenesou poměrem
-// ploch: Q_profil = Q_stanice · (A_profil / A_stanice). Jinak se Qa sečte z odtoku toků nad
-// hrází (riverNet.js, addRunoff); stanice z cizího povodí se nepoužije.
+// Průměrný přítok Qa je průtok toku v profilu hráze z říční sítě (riverNet.js, inflowAt). Měří-li tok
+// vodoměrná stanice (v povodí nebo pod hrází), dodá k němu rozdělení v čase: denní řadu a M-denní průtoky
+// v poměru Qa profilu a stanice. Stanice z cizího povodí se nepoužije.
 // Doba plnění se simuluje bilancí po dnech:
 //   dV/dt = Q_přítok(t)·(1 − A/A_povodí) − Q_odtok(t) + (P − E)·A,
 // kde Q_odtok je minimální zůstatkový průtok (MZP), A plocha hladiny, P déšť a E výpar.
@@ -33,20 +33,13 @@ export function usableStations(stations, area, daily = () => true) {
 }
 
 /**
- * Průtoky v profilu ze součtu toků nad ním, když na toku žádná stanice není. Qa je z vodních útvarů ČHMÚ;
- * Q330 a Q355 v nich nejsou, proto se berou obvyklým podílem z Qa (medián 588 stanic ČHMÚ).
+ * Průtoky v profilu s průměrem `qa`. M-denní průtoky mají stejný poměr k Qa jako ve stanici na toku;
+ * bez stanice obvyklý podíl (medián 588 stanic ČHMÚ).
+ * @returns {{qa:number, mdenni:object, scale:number|null}} scale = kolikrát je průtok jiný než ve stanici
  */
-export function streamCharacteristics(runoff, siteArea) {
-  const qa = runoff * siteArea;
-  return { qa, mdenni: { 330: 0.235 * qa, 355: 0.156 * qa } };
-}
-
-/** Převod charakteristik stanice na profil hráze (lineárně plochou povodí). */
-export function transferCharacteristics(station, siteArea) {
-  const k = siteArea / station.plocha;
-  const md = {};
-  for (const [m, q] of Object.entries(station.mdenni ?? {})) md[m] = q * k;
-  return { qa: station.qa * k, mdenni: md, ratio: k };
+export function flowCharacteristics(qa, station = null) {
+  const scale = station ? qa / station.qa : null, md = station?.mdenni;
+  return { qa, scale, mdenni: md?.['330'] != null && md['355'] != null ? Object.fromEntries(Object.entries(md).map(([m, q]) => [m, q * scale])) : { 330: 0.235 * qa, 355: 0.156 * qa } };
 }
 
 /**

@@ -4,7 +4,7 @@
 import { decodeNet, addRunoff, decodeCoords } from '../core/riverNet.js';
 
 const base = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || '/';
-let netP, idxP;
+let netP, idxP, mainP;
 const tiles = new Map();
 
 let get = async (url, kind) => {
@@ -20,6 +20,12 @@ export function loadNet() {
     const [buf, toky, runoff] = await Promise.all([get(`${base}data/toky/sit.bin`, 'bin'), get(`${base}data/toky/toky.json`), get(`${base}data/toky/odtok.bin`, 'bin')]);
     return addRunoff(decodeNet(buf, toky), runoff);
   })().catch((e) => { netP = null; throw e; }));
+}
+
+/** Hlavní řeky ČR pro přehlednou mapu: průtoky q, indexy toku t, čáry c [[x, y], …] a jména toků. */
+export function loadMainRivers() {
+  return (mainP ??= Promise.all([get(`${base}data/toky/hlavni.json`), get(`${base}data/toky/toky.json`)])
+    .then(([m, toky]) => ({ ...m, c: m.c.map(decodeCoords), names: toky.n })).catch((e) => { mainP = null; throw e; }));
 }
 
 function tileIndex() { return (idxP ??= get(`${base}data/toky/index.json`)); }

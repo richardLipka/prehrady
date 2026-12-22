@@ -2,3 +2,5 @@ node_modules/
 dist/
 data/raw/
 data/cache/
+data/batch/log.txt
+data/batch/problemy.json

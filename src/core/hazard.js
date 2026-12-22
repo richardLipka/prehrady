@@ -11,7 +11,7 @@
 
 import { t as tr } from './i18n.js';
 /** Mezní hodnoty tříd H1–H5 (H6 je vše nad H5): [D·V m²/s, D m, V m/s]. */
-export const AIDR_LIMITS = [
+const AIDR_LIMITS = [
   [0.3, 0.3, 2.0],
   [0.6, 0.5, 2.0],
   [0.6, 1.2, 2.0],
@@ -43,10 +43,7 @@ export function hazardClass(d, v, dv = d * v) {
   return 6;
 }
 
-/** Intenzita povodně IP (VÚV TGM 2023, vztah 5.1). */
-export const floodIntensity = (h, v) => (!(h > 0) ? 0 : v > 1 ? h * v : h);
-
-/** Max. intenzita z obálek: max v čase z max(h, h·v) = max(hmax, hvmax). */
+/** Max. intenzita povodně IP (VÚV TGM 2023, vztah 5.1: h, při v > 1 m/s h·v) z obálek: max v čase z max(h, h·v) = max(hmax, hvmax). */
 export const floodIntensityEnvelope = (hmax, hvmax) => (!(hmax > 0) ? 0 : Math.max(hmax, hvmax));
 
 /**

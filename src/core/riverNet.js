@@ -162,27 +162,37 @@ export function flowAcross(net, geoms, seg, damLine, dist = 60) {
   return { up, down, crossing: sx != null, name: net.tokName[net.tok[seg]] || '' };
 }
 /**
- * Průměrný průtok Qa [m³/s] na konci každého úseku: součet odtoku ze všech úseků proti proudu.
- * @param {ArrayBuffer} buf odtok.bin (tools/prepare-odtok.mjs – z Qa vodních útvarů ČHMÚ)
+ * Průměrný průtok upQ [m³/s] a plocha povodí upA [km²] na konci každého úseku. Průtok úseku je součet přítoků
+ * a odtoku z vlastního území – jen dokud tok nedoteče do bodu, kde ho ČHMÚ zná (vodoměrná stanice nebo uzávěr
+ * vodního útvaru). Tam platí známá hodnota, součet přítoků se k ní nepřičítá ani ji nenahrazuje.
+ * @param {ArrayBuffer} buf odtok.bin (tools/prepare-odtok.mjs)
  */
 export function addRunoff(net, buf) {
   const { N, next, area, upStart } = net, dv = new DataView(buf);
   if (dv.getInt32(0, true) !== N) throw new Error('odtok.bin does not match sit.bin');
-  const q = new Uint16Array(buf.slice(4, 4 + 2 * N)), upQ = new Float64Array(N);
+  const q = new Uint16Array(buf, 4, N), upQ = new Float64Array(N), upA = Float64Array.from(area), known = new Int32Array(N);
   for (let i = 0; i < N; i++) upQ[i] = area[i] * q[i] * 1e-5;
-  for (let o = 8 + 2 * N, k = dv.getInt32(4 + 2 * N, true); k > 0; k--, o += 8) upQ[dv.getInt32(o, true)] += dv.getFloat32(o + 4, true);
+  const at = (k) => 8 + 2 * N + 12 * (k - 1), count = dv.getInt32(4 + 2 * N, true);
+  for (let k = 1; k <= count; k++) known[dv.getInt32(at(k), true)] = k;
   const rem = Int32Array.from({ length: N }, (_, j) => upStart[j + 1] - upStart[j]), queue = new Int32Array(N);
   let qh = 0, qt = 0;
   for (let i = 0; i < N; i++) if (!rem[i]) queue[qt++] = i;
   while (qh < qt) {
     const i = queue[qh++], j = next[i];
-    upQ[i] = Math.max(upQ[i], 0);
+    if (known[i]) { const o = at(known[i]); upQ[i] = dv.getFloat32(o + 4, true); upA[i] = dv.getFloat32(o + 8, true); }
     if (j < 0) continue;
-    upQ[j] += upQ[i];
+    upQ[j] += upQ[i]; upA[j] += upA[i];
     if (--rem[j] === 0) queue[qt++] = j;
   }
-  net.upQ = upQ;
-  return net;
+  return Object.assign(net, { upQ, upA, q });
+}
+
+/**
+ * Průměrný přítok do profilu [m³/s] při ploše povodí `area` [km²]. Co ploše chybí proti síti (povodí v zahraničí,
+ * část úseku pod profilem), doplní nebo ubere místní odtok.
+ */
+export function inflowAt(net, seg, area) {
+  return Math.max(0, net.upQ[seg] + (area - net.upA[seg]) * (area > net.upA[seg] ? net.q[seg] * 1e-5 : net.upQ[seg] / net.upA[seg]));
 }
 
 /** Úsek sítě nejblíž bodu – jen pro odtok, když osa hráze žádný tok nekříží. */

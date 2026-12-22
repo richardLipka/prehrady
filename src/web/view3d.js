@@ -7,6 +7,9 @@
 // měřítko osy z celé scény (group.scale.z), takže jeho změna nic nepřepočítává.
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { waveTriangles } from '../core/waveSurface.js';
 
 /** Vzhled vodní plochy (klidná hladina i vlna). */
@@ -53,6 +56,8 @@ const DAM_LOOK = {
   fill: () => [surface([157, 150, 139], [16, 16], 0.6, 32), surface([212, 202, 180], [8, 8], 0.25, 64), surface([130, 155, 87], [40, 40], 0.22, 64), BARE_SOIL()],
   gravity: CONCRETE, arch: CONCRETE,
 };
+
+const LIFT = 2; // čáry leží tolik metrů nad terénem
 
 export class View3D {
   constructor(host) {
@@ -186,11 +191,13 @@ export class View3D {
   }
 
   _drop(name) {
-    const o = this[name];
-    if (!o) return;
-    this.world.remove(o);
-    o.geometry?.dispose();
-    for (const m of [o.material ?? []].flat()) { m.map?.dispose(); m.dispose(); }
+    const top = this[name];
+    if (!top) return;
+    this.world.remove(top);
+    top.traverse((o) => {
+      o.geometry?.dispose();
+      for (const m of [o.material ?? []].flat()) { m.map?.dispose(); m.dispose(); }
+    });
     this[name] = null;
   }
 
@@ -334,15 +341,15 @@ export class View3D {
     this.terrain?.geometry.setIndex(this._terrainIndex());
   }
 
-  /** Podkladová mapa jako textura terénu (URL obrázku v obálce mřížky). */
+  /** Podkladová mapa jako textura terénu (URL obrázku v obálce mřížky); null = prázdná mapa. */
   async setTexture(url) {
-    const tex = await new THREE.TextureLoader().setCrossOrigin('anonymous').loadAsync(url);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
-    if (!this.terrain) { tex.dispose(); return; }
+    const seq = this.texSeq = (this.texSeq ?? 0) + 1;
+    const tex = url ? await new THREE.TextureLoader().setCrossOrigin('anonymous').loadAsync(url) : null;
+    if (!this.terrain || seq !== this.texSeq) { tex?.dispose(); return; } // mezitím se vybral jiný podklad
+    if (tex) { tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy(); }
     this.terrain.material.map?.dispose();
     this.terrain.material.map = tex;
-    this.terrain.material.color.set(0xffffff);
+    this.terrain.material.color.set(tex ? 0xffffff : 0xe9e6dd);
     this.terrain.material.needsUpdate = true;
     this.render();
   }
@@ -411,52 +418,51 @@ export class View3D {
     this.render();
   }
 
-  /** Čáry nad terénem: [{pts:[[x,y],…] (5514), color:'css', lift?}]; bod [x,y,z] má pevnou výšku. */
-  setLines(lines) {
+  /**
+   * Čáry na terénu.
+   * @param {{lines:number[][][], color:string, width:number}[]} groups čáry v EPSG:5514 se šířkou v pixelech;
+   *   bod se třemi souřadnicemi má pevnou nadmořskou výšku, jinak leží na terénu
+   */
+  setLines(groups) {
     this._drop('lines');
-    if (!this.terrain || !lines?.length) { this.render(); return; }
-    const pos = [], col = [], lifts = []; // výška nad terénem pro _drape; NaN = pevná výška
-    const c3 = new THREE.Color();
+    if (!this.terrain) return;
+    this.lines = new THREE.Group();
     const g = this.grid, x0 = g.xmin, x1 = g.xmin + g.width * g.res, y0 = g.ymax - g.height * g.res, y1 = g.ymax;
     const inside = (p) => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1;
-    const z = (p) => (p.length > 2 ? p[2] - this.z0 : this.heightAt(p[0], p[1]));
-    for (const L of lines) {
-      c3.setStyle(L.color);
-      const lift = L.lift ?? 3;
-      // zhuštění, aby čára sledovala terén i na dlouhých úsecích
-      let prev = null;
-      for (const p of L.pts) {
-        if (prev && (inside(prev) || inside(p))) {
-          const d = Math.hypot(p[0] - prev[0], p[1] - prev[1]);
-          const k = Math.max(1, Math.ceil(d / g.res));
-          const from = prev, at = (s) => from.map((v, i) => v + (p[i] - v) * s / k);
-          for (let s = 0; s < k; s++) {
-            const a = at(s), b = at(s + 1);
-            if (!inside(a) || !inside(b)) continue;
-            pos.push(a[0] - this.cx, a[1] - this.cy, z(a) + lift, b[0] - this.cx, b[1] - this.cy, z(b) + lift);
-            col.push(c3.r, c3.g, c3.b, c3.r, c3.g, c3.b);
-            lifts.push(...[a, b].map((q) => (q.length > 2 ? NaN : lift)));
-          }
-        }
-        prev = p;
+    for (const { lines, color, width } of groups) {
+      const pos = [], fixed = [];
+      const put = (q) => { pos.push(q[0] - this.cx, q[1] - this.cy, q.length > 2 ? q[2] - this.z0 + LIFT : 0); fixed.push(q.length > 2); };
+      for (const pts of lines) for (let n = 1; n < pts.length; n++) {
+        const p = pts[n - 1], q = pts[n];
+        if (!inside(p) && !inside(q)) continue;
+        // zhuštění, aby čára sledovala terén i na dlouhých úsecích
+        const k = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / g.res)), at = (s) => p.map((c, i) => c + (q[i] - c) * s / k);
+        for (let s = 0, a = p; s < k; s++) { const b = at(s + 1); if (inside(a) && inside(b)) { put(a); put(b); } a = b; }
       }
+      if (!pos.length) continue;
+      const o = new LineSegments2(new LineSegmentsGeometry().setPositions(pos), new LineMaterial({ color, linewidth: width, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -40 }));
+      o.userData.fixed = fixed;
+      o.frustumCulled = false; // výšky se mění bez přepočtu obálky
+      o.renderOrder = 3;
+      this.lines.add(o);
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    this.lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: true }));
-    this.lines.renderOrder = 3;
-    this.lines.userData.lifts = lifts;
     this.world.add(this.lines);
+    this._drape();
     this.render();
   }
 
-  /** Položí čáry znovu na terén, když se jeho výšky změnily. */
+  /** Zeslabí toky, aby pod nimi vynikla vlna. */
+  fadeLines(faded) {
+    for (const o of this.lines?.children ?? []) if (o.material.transparent !== faded) { o.material.transparent = faded; o.material.opacity = faded ? 0.3 : 1; o.material.needsUpdate = true; }
+  }
+
+  /** Položí čáry na terén, i když se jeho výšky změnily. */
   _drape() {
-    if (!this.lines) return;
-    const p = this.lines.geometry.attributes.position, a = p.array;
-    this.lines.userData.lifts.forEach((lift, i) => { if (lift === lift) a[3 * i + 2] = this.heightAt(a[3 * i] + this.cx, a[3 * i + 1] + this.cy) + lift; });
-    p.needsUpdate = true;
+    for (const o of this.lines?.children ?? []) {
+      const { data } = o.geometry.attributes.instanceStart, a = data.array;
+      o.userData.fixed.forEach((f, i) => { if (!f) a[3 * i + 2] = this.heightAt(a[3 * i] + this.cx, a[3 * i + 1] + this.cy) + LIFT; });
+      data.needsUpdate = true;
+    }
   }
 
   /**

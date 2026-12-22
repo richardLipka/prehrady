@@ -1,22 +1,23 @@
 // Kořen rozhraní: mapa vlevo, postupový panel vpravo, ovládání nad mapou, zápatí.
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useApp, store } from '../store.js';
 import { engine, isStale, fmt, fmtDur } from '../engine.js';
+import { STRENGTH, strengthRange } from '../streams.js';
 import { Field, Section, Spinner } from './common.jsx';
 import { DamPanel, ReservoirPanel, ImpactsPanel, FillPanel, BreakPanel } from './panels.jsx';
-import { About } from './About.jsx';
 import { t as tr, say } from '../../core/i18n.js';
 
 const BASE = import.meta.env.BASE_URL;
+const About = lazy(() => import('./About.jsx').then((m) => ({ default: m.About }))); // dlouhý text s literaturou, načte se až při otevření
 
 export function App() {
   // jazyk: změna překreslí celé rozhraní (komponenty čtou texty přes tr() při vykreslení)
-  const lang = useApp((s) => s.lang);
+  const lang = useApp((s) => s.lang), about = useApp((s) => s.about);
   return (
     <div className="app" lang={lang}>
       <MapArea />
       <Panel />
-      <About />
+      {about && <Suspense fallback={null}><About /></Suspense>}
     </div>
   );
 }
@@ -30,7 +31,7 @@ function MapArea() {
       <div id="map" ref={ref} />
       <MapTools />
       <ProbeBox />
-      <Legend />
+      <Legends />
       <Player />
       <View3D />
     </div>
@@ -38,6 +39,7 @@ function MapArea() {
 }
 
 function MapTools() {
+  const rivers = useApp((s) => s.streams.rivers);
   const probeMode = useApp((s) => s.probeMode);
   const nProbes = useApp((s) => s.nProbes);
   const open = useApp((s) => s.v3.open);
@@ -46,6 +48,7 @@ function MapTools() {
   return (
     <div className="map-tools">
       {wave && <button onClick={engine.showWave} title={tr('Přiblíží mapu na celé území, kam vlna dosud dotekla', 'Zooms the map to everything the wave has reached so far')}>{tr('Celá vlna', 'Whole wave')}</button>}
+      <button className={rivers ? 'on' : ''} aria-pressed={rivers} onClick={engine.toggleRivers} title={tr('Zobrazí vodní toky; barva a šířka čáry ukazují průměrný průtok. Nejlépe vyniknou na prázdné mapě (přepínač vrstev vlevo nahoře).', 'Shows the streams; colour and line width give the mean flow. They stand out best on the blank map (layer switch at the top left).')}>{tr('Toky', 'Streams')}</button>
       <button onClick={engine.open3D} title={tr('Zobrazí aktuální výřez mapy ve 3D (terén, voda, hráz)', 'Shows the current map extent in 3D (terrain, water, dam)')}>{tr('3D pohled', '3D view')}</button>
       <button className={probeMode ? 'on' : ''} onClick={() => engine.setProbeMode(!probeMode)} title={tr('Kliknutím do mapy připnete bod s hloubkou; kliknutím na bod jej smažete', 'Click the map to pin a depth point; click a point to delete it')}>
         📍 {tr('Připínat body', 'Pin points')}
@@ -68,9 +71,20 @@ function ProbeBox() {
   );
 }
 
-function Legend() {
-  const lg = useApp((s) => s.legend);
-  if (!lg) return null;
+/** Síla toků: barva a šířka čáry podle průměrného průtoku. */
+function StreamLegend() {
+  return (
+    <details className="map-legend" open={window.innerWidth > 900}>
+      <summary>{tr('Průtok toků Qa', 'Stream flow Qa')}</summary>
+      {STRENGTH.map(([, c, w], k) => <div key={k}><i className="line"><b style={{ background: c, height: w }} /></i>{strengthRange(k)}</div>)}
+    </details>
+  );
+}
+function Legends() {
+  const lg = useApp((s) => s.legend), streams = useApp((s) => s.streams.map);
+  return <div className="map-legends">{lg && <Legend lg={lg} />}{streams && <StreamLegend />}</div>;
+}
+function Legend({ lg }) {
   return (
     <div className="map-legend">
       <b>{say(lg.title)}</b>
@@ -99,6 +113,7 @@ function View3D() {
   const exag = useApp((s) => s.params.v3exag);
   const probeMode = useApp((s) => s.probeMode);
   const hasRes = useApp((s) => !!s.res);
+  const rivers = useApp((s) => s.params.v3rivers);
   const host = useRef(null), labels = useRef(null);
   useEffect(() => { engine.attach3D(host.current, labels.current); }, []);
   return (
@@ -107,10 +122,10 @@ function View3D() {
         <b>{tr('3D pohled', '3D view')}</b>
         <label>{tr('Převýšení', 'Exaggeration')} <input type="range" min="1" max="10" step="0.5" value={exag} onChange={(e) => { store.set((s) => ({ params: { ...s.params, v3exag: e.target.value } })); engine.setExaggeration(+e.target.value); }} /> <span className="v3-exag">{exag}×</span></label>
         <Field k="v3base" label="" help={tr('Podklad terénu', 'Terrain texture')} onChange={engine.set3DTexture}
-          options={[['ZTM', tr('mapa', 'map')], ['ORTOFOTO', tr('ortofoto', 'orthophoto')], ['', tr('bez podkladu', 'none')]]} />
+          options={[['ZTM', tr('mapa', 'map')], ['ORTOFOTO', tr('ortofoto', 'orthophoto')], ['', tr('prázdná', 'blank')]]} />
         <Field k="v3water" label="" help={tr('Zobrazená voda', 'Displayed water')} onChange={engine.update3DWater}
           options={[['auto', tr('nádrž / vlna', 'reservoir / wave')], ['reservoir', tr('před průlomem', 'before breach'), tr('nádrž před průlomem', 'reservoir before the breach')], ['none', tr('bez vody', 'no water')]]} />
-        <Field k="v3rivers" type="checkbox" label={tr('přítoky', 'tributaries')} onChange={engine.set3DOverlays} />
+        <Field k="v3rivers" type="checkbox" label={tr('toky', 'streams')} onChange={engine.draw3DLines} />
         <button className={`ghost${probeMode ? ' on' : ''}`} onClick={() => engine.setProbeMode(!probeMode)} title={tr('Kliknutím do 3D připnete bod s hloubkou', 'Click in 3D to pin a depth point')}>📍 {tr('Připínat body', 'Pin points')}</button>
         {hasRes && <button className="ghost" onClick={engine.viewDam} title={tr('Pohled na hráz od vzdušní strany', 'View of the dam from downstream')}>{tr('Na hráz', 'To the dam')}</button>}
         <button className="ghost" onClick={engine.open3D} title={tr('Načte výřez podle aktuálního zobrazení 2D mapy', 'Loads the extent of the current 2D map view')}>{tr('Výřez z mapy', 'Extent from map')}</button>
@@ -120,6 +135,7 @@ function View3D() {
       <div className="v3-canvas" ref={host}>
         <div className="v3-labels" ref={labels} />
         <div className="v3-probe">{v3.probeHtml ? <span dangerouslySetInnerHTML={{ __html: v3.probeHtml }} /> : <><b>{tr('Sonda', 'Probe')}</b> – {tr('najeďte kurzorem na terén nebo vodu.', 'hover over the terrain or water.')}</>}</div>
+        {rivers && <div className="map-legends"><StreamLegend /></div>}
         <div className="v3-help">{tr('Táhnutí: otáčení · pravé tlačítko: posun · kolečko: přiblížení', 'Drag: rotate · right button: pan · wheel: zoom')}</div>
       </div>
       <div className="v3-info">{say(v3.info)}</div>
@@ -226,6 +242,7 @@ function Footer() {
       <p className="hint">{tr('Orientační model pro vizualizaci, nikoli projekční podklad.', 'An indicative model for visualisation, not a basis for design.')}</p>
       <div className="foot-links">
         <button className="link" onClick={() => store.set({ about: true })}>{tr('O aplikaci, zdroje dat a algoritmy', 'About, data sources and algorithms')}</button>
+        <a href={`https://github.com/richardLipka/prehrady/releases/tag/v${__VERSION__}`} target="_blank" rel="noopener">{tr('Verze', 'Version')} {__VERSION__.replace(/\.0$/, '')}</a>
         <a href="https://github.com/richardLipka/prehrady" target="_blank" rel="noopener">{tr('Zdrojový kód', 'Source code')}</a>
         <a href={`${BASE}LICENSE.txt`} target="_blank" rel="noopener">{tr('Licence MIT', 'MIT licence')}</a>
       </div>

@@ -17,8 +17,8 @@ import { floodedBuildings, estimatePeople, areaByMunicipality, summarizeBuilding
 import { buildingUse } from '../src/core/codeLists.js';
 import { setDataLoader, loadStations, loadClimate, watershedAt, siteArea, isLocalStream, loadDaily } from '../src/data/hydro.js';
 import { loadNet, geomsInBBox, geomsOf, setRiverLoader } from '../src/data/riverData.js';
-import { findDamSegment, nearestSegment, upstreamOf, downstreamOf, stationsOn } from '../src/core/riverNet.js';
-import { usableStations, streamCharacteristics, transferCharacteristics, MAX_AREA_RATIO, mzp, waterBalance, fillingStatistics } from '../src/core/inflow.js';
+import { findDamSegment, nearestSegment, inflowAt, upstreamOf, downstreamOf, stationsOn } from '../src/core/riverNet.js';
+import { usableStations, flowCharacteristics, MAX_AREA_RATIO, mzp, waterBalance, fillingStatistics } from '../src/core/inflow.js';
 import { climateAt } from '../src/core/climate.js';
 import { setupDamBreak } from '../src/core/damBreak.js';
 import { cachedFetchBytes } from './nodeFetch.mjs';
@@ -115,10 +115,9 @@ if (A) {
   const segs = ds ? [...upstreamOf(net, seg), ...downstreamOf(net, seg, net.upArea[seg] * MAX_AREA_RATIO)] : [];
   const onStream = stationsOn(net, st.map((s) => { const [x, y] = toJtsk(s.lon, s.lat); return { ...s, x, y }; }), segs, await geomsOf(net, segs));
   const s0 = usableStations(onStream, A.est)[0];
-  const ch = s0 ? transferCharacteristics(s0, A.est) : streamCharacteristics(net.upQ[seg] / net.upArea[seg], A.est);
+  const ch = flowCharacteristics(inflowAt(net, seg, A.est), s0);
   const qmzp = mzp(ch.mdenni);
-  console.log(s0 ? `Stanice na toku: ${s0.nazev} (${s0.tok}), A = ${fmt(s0.plocha, 1)} km², Qa = ${s0.qa} m³/s` : 'Tok neměří žádná vhodná stanice, Qa je součet odtoku toků nad hrází (vodní útvary ČHMÚ)');
-  console.log(`Součet toků nad hrází: Qa ${fmt(net.upQ[seg] / net.upArea[seg] * A.est, 3)} m³/s`);
+  console.log(s0 ? `Stanice na toku: ${s0.nazev} (${s0.tok}), A = ${fmt(s0.plocha, 1)} km², Qa = ${s0.qa} m³/s` : 'Tok neměří žádná vhodná stanice, malé průtoky jsou obvyklým podílem z Qa');
   console.log(`Qa v profilu: ${fmt(ch.qa, 3)} m³/s, MZP ≈ ${fmt(qmzp, 3)} m³/s`);
   const c = climateAt(await loadClimate(), { lon, lat, alt: level }), basin = A.est * 1e6;
   const b = waterBalance({ curve: r.curve, level, qa: ch.qa, release: qmzp, basin, rainMm: c.rainMm, evapMm: c.evapMm });
@@ -127,7 +126,7 @@ if (A) {
   if (s0) try {
     const series = await loadDaily(s0.id);
     const areaOf = (V) => { const { h, volume, area } = r.curve; let q = 0; while (q < volume.length - 1 && volume[q] < V) q++; return area[q]; };
-    const fs = fillingStatistics({ series, scale: ch.ratio, target: at.volume, areaOf, release: qmzp, rain: c.rain, evap: c.evap, basin });
+    const fs = fillingStatistics({ series, scale: ch.scale, target: at.volume, areaOf, release: qmzp, rain: c.rain, evap: c.evap, basin });
     console.log(`Simulace plnění (denní řada ${series.start}+, ${fs.runs} startů po měsících): medián ${fs.median} dní, 90 % do ${fs.p90} dní, rozsah ${fs.min}–${fs.max} dní; nenaplněno: ${fs.runs - fs.filled}`);
   } catch (e) { console.log('Denní řada nedostupná:', e.message); }
 }

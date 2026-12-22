@@ -2,7 +2,7 @@
 //
 // Tři typy: sypaný val, přímá betonová zeď (tížná hráz) a betonová klenba – skořepina vyklenutá
 // proti vodě. Rozměry vycházejí ze základních vzorců a z rozměrů českých hrází
-// (docs/01-reserse.md, 4.6); jde o předběžný návrh, ne o statické posouzení.
+// (docs/model.md, kap. 6); jde o předběžný návrh, ne o statické posouzení.
 //
 // Příčný řez popisuje hloubka y pod korunou: do hloubky `neck` jsou líce svislé, níž se od sebe
 // vzdalují o up + down metrů na metr výšky. Osa hráze, od které se počítá i zátopa, vede u sypané

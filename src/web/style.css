@@ -60,7 +60,7 @@ h3 { font-size: 13px; margin: 10px 0 4px; }
 .trib details > summary { list-style: none; }
 .trib details > summary::-webkit-details-marker { display: none; }
 ul.list { margin: 4px 0; padding-left: 18px; font-size: 13px; }
-.dam-label { background: none; border: none; font-weight: 600; color: var(--danger); }
+
 .leaflet-tooltip.probe-tip { font-size: 11px; padding: 1px 4px; font-weight: 600; }
 
 /* ================================================================ rozvržení (React) */
@@ -186,8 +186,14 @@ input[type=checkbox] { accent-color: var(--accent); }
 .map-tools button.on { background: var(--accent); color: #fff; }
 .probe-box { position: absolute; top: 52px; right: 10px; z-index: 900; max-width: 320px; background: rgba(255,255,255,.95); padding: 6px 9px; border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.25); font-size: 12px; line-height: 1.35; pointer-events: none; }
 .probe-src { color: var(--muted); font-size: 10px; }
-.map-legend { position: absolute; left: 10px; bottom: 26px; z-index: 900; background: rgba(255,255,255,.94); padding: 6px 9px; border-radius: 6px; font-size: 12px; line-height: 18px; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+.map-legends { position: absolute; left: 10px; bottom: 26px; z-index: 900; display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; pointer-events: none; }
+.v3-canvas .map-legends { bottom: 34px; z-index: 2; }
+.map-legend { pointer-events: auto; background: rgba(255,255,255,.94); padding: 6px 9px; border-radius: 6px; font-size: 12px; line-height: 18px; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
 .map-legend i { display: inline-block; width: 14px; height: 12px; margin-right: 6px; vertical-align: middle; border-radius: 2px; }
+.map-legend summary { cursor: pointer; font-weight: 600; }
+.map-legend i.line { display: inline-flex; align-items: center; width: 26px; }
+.map-legend i.line b { flex: 1; border-radius: 2px; }
+.leaflet-container.blank-map { background: #fdfdfb; }
 .player { position: absolute; z-index: 1001; left: 140px; right: 16px; bottom: 28px; max-width: 760px; margin: 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; background: rgba(255,255,255,.96); padding: 6px 12px; border-radius: 8px; box-shadow: 0 1px 6px rgba(0,0,0,.25); font-size: 12px; }
 .player label { flex-direction: row; flex: none; align-items: center; gap: 4px; color: var(--fg); white-space: nowrap; }
 .player .play { width: 36px; padding: 3px 0; font-size: 14px; }
@@ -270,7 +276,7 @@ div.legend i { display: inline-block; width: 12px; height: 3px; margin-right: 5p
 .probe-series { margin-top: 8px; }
 /* legenda nad přehrávačem */
 .map-legend { max-width: 320px; }
-.map-area:has(.player) .map-legend { bottom: 118px; } /* přehrávač se v úzké mapě zalomí do 2 řádků */
+.map-area:has(> .player) .map-legends { bottom: 118px; } /* přehrávač se v úzké mapě zalomí do 2 řádků */
 .map-area:has(.player) .leaflet-control-scale { margin-bottom: 96px; }
 .scenario-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
 .scenario-bar button { padding: 3px 9px; font-size: 12px; }

@@ -59,6 +59,7 @@ prehrady/
 │  │  ├─ inflow.js            analogová stanice, MZP, simulace plnění
 │  │  ├─ breach.js            Froehlich 2008, regresní Qmax, hydrogram průlomu (Fread)
 │  │  ├─ inertial.js          2D local-inertial model (LISFLOOD-FP), obálky v, h·v, kulminace
+│  │  ├─ openEdges.js         kudy voda z 2D modelu odtéká: kraj sítě a údolí přes státní hranici
 │  │  ├─ hazard.js            třídy ohrožení AIDR 7-3, intenzita IP, průběh v bodě
 │  │  ├─ lineTracker.js       přerušení silnic a železnic (> 0,3 m)
 │  │  ├─ damBreak.js          sestavení 2D úlohy: nádrž + hráz + průlom (u existující celým tělesem)
@@ -73,7 +74,8 @@ prehrady/
 │  │  ├─ a05.js               výklad objemů prostorů DIBAVOD A05 (fyzikální kontrola)
 │  │  ├─ waterLevel.js        zarovnání hladiny v DMR (bloky jiné hladiny, obnažené dno, snížená nádrž: břehová izočára, rovinná voda)
 │  │  ├─ buildingTracker.js   průběžně sledované budovy a objekty při protržení
-│  │  ├─ i18n.js              jazyk rozhraní: t('česky', 'English'), čísla podle jazyka
+│  │  ├─ i18n.js              jazyk rozhraní: t('česky', 'English'), čísla a chyby podle jazyka
+│  │  ├─ codeLists.js         číselníky s oběma jazyky: využití a druh budov, silnice, tratě, typ hráze
 │  │  └─ damFromWater.js      osa hráze rybníka z vodní plochy a DMR (když v ZABAGED chybí)
 │  ├─ data/
 │  │  ├─ demProvider.js       dlaždicový DMR z ČÚZK ImageServeru, opakování stahování
@@ -106,7 +108,7 @@ prehrady/
 │  ├─ batch-reservoirs.mjs  dávkové zpracování všech nádrží → public/data/nadrze-tvar.json
 │  ├─ prepare-nadrze.mjs    vektory ZABAGED k nádržím → public/data/nadrze/<id>.json
 │  └─ nodeFetch.mjs           diskově cachovaný fetch pro Node
-├─ test/                      node:test – analytické údolí, zachování hmoty, průlom, plnění
+├─ test/                      node:test – analytické údolí, zachování hmoty, průlom, plnění, úplnost překladu
 └─ docs/                      rešerše, architektura
 ```
 
@@ -150,7 +152,7 @@ terén 3D.
 + hloubka v cm jako Uint16; Pastviny 1 h po 30 s = 121 snímků, 3,2 MB; strop 400 MB, pak se
 ředí). Interval snímků se volí tak, aby jich na celou simulaci bylo ~240 (min. 30 s).
 Jeden přehrávač (▶/⏸, mezerník, časová osa, rychlost 1–30 min/s, smyčka) řídí 2D mapu
-(zobrazení „přehrávání v čase“) i 3D pohled; mezi snímky lineárně interpoluje hloubky.
+(zobrazení „animace“) i 3D pohled; mezi snímky lineárně interpoluje hloubky.
 Ve 2D se převzorkování mřížky 5514 do pixelů mapy spočte jednou (`gridPixelMap`) a každý
 krok jen přebarví `<canvas>` vrstvy (`CanvasOverlay`, bez kódování PNG) – ~30 ms na snímek
 (1400 px). Sonda a připnuté body ukazují hloubku v čase přehrávače. Vlna má ve 3D pevné
@@ -174,20 +176,26 @@ kroky 2–5 jsou zamčené, dokud není spočtená zátopa, po výpočtu se pane
 ### Jazyk (čeština / angličtina)
 
 Texty se píší přímo v kódu jako dvojice `t('česky', 'English')` (`src/core/i18n.js`) – žádné
-klíče, které by se mohly rozejít s překladem; chybí-li anglická varianta, zobrazí se česká.
+klíče, které by se mohly rozejít s překladem. Tabulky (číselníky, literatura, zdroje dat) mají
+dvojice `['česky', 'English']`. Úplnost hlídá `test/i18n.test.js`: projde celý `src/` a selže, když
+text nebo popisek překlad nemá nebo je anglická polovina česky.
 Výchozí jazyk určí `?lang=cs|en` v adrese, uložená volba (`localStorage`) a jinak jazyk
 prohlížeče (cs/sk → čeština). Přepínač CZ/EN v záhlaví volá `engine.setLang`:
 
-- nastaví jazyk v `i18n.js` i ve store (`lang`) – React překreslí celé rozhraní, grafy mají
-  jazyk v závislostech, čísla se formátují podle jazyka (`fmt` → `toLocaleString`);
-- přestaví přepínač mapových vrstev a legendu, obnoví sondu a seznam objektů;
-- Web Worker má vlastní instanci modulu: engine přikládá `lang` ke každé zprávě, takže
-  stavová hlášení a varování z jádra (profil hráze, existující nádrže, A05) přicházejí
-  v aktuálním jazyce. Varování vzniklá před přepnutím zůstanou v původním jazyce do dalšího
-  výpočtu.
+- nastaví jazyk v `i18n.js` i ve store (`lang`) a záhlaví stránky – React překreslí celé
+  rozhraní, grafy mají jazyk v závislostech, čísla se formátují podle jazyka (`fmt` → `num`);
+- přestaví přepínač mapových vrstev, obnoví sondu, popisky bodů a seznam objektů.
 
-Data (názvy obcí, toků, druhy budov ZABAGED, typ hráze z A05) se nepřekládají. Číselník
-využití stavebních objektů RÚIAN má anglické názvy (`useName` v `impacts.js`).
+Přeloží se i to, co už na obrazovce je:
+
+- hlášení, varování a legenda jsou ve store jako funkce `() => tr(…)`; text z nich složí `say()` až
+  při vykreslení, popisky v mapě Leaflet až při najetí. Chyby se vyhazují jako
+  `fail(() => tr(…))`, jejich `message` se čte v aktuálním jazyce;
+- Web Worker jazyk nezná: běží v režimu `both`, ve kterém `t()` vrací obě verze zapsané v jednom
+  řetězci. Ten smí být vložený do dalších textů, projde zprávou i chybou a rozbalí ho `say()`.
+
+Z dat se překládají číselníky (`codeLists.js`): využití budov RÚIAN, druhy objektů, silnic a tratí
+ZABAGED a typ hráze z A05. Jména obcí, toků, nádrží a institucí zůstávají česky.
 
 ## Strana nádrže
 
@@ -202,7 +210,8 @@ hrází voda při hladině paty + 3 m „uteče“ níž; při nerozhodném výs
 
 Ovládací prvek „Sonda“ v mapě ukazuje pod kurzorem hloubku a kóty dna/hladiny nádrže
 (z jemné 2 m mřížky, je-li načtena, jinak 5 m) a po spuštění simulace i aktuální a maximální
-hloubku vlny, hladinu a čas příchodu. Režim „Připínat body“ ukládá body s popiskem, který se
+hloubku vlny, hladinu a čas příchodu. Text se obnoví i bez pohybu kurzoru: při přehrávání, změně
+hladiny a jazyka. Režim „Připínat body“ ukládá body s popiskem, který se
 aktualizuje při změně hladiny i s každým snímkem simulace; kliknutím na bod se smaže.
 
 ## Osa hráze bez ZABAGED (rybníky)
@@ -265,7 +274,26 @@ Tlačítka proto zůstávají aktivní i během výpočtu – lze kdykoli přej�
 
 Worker drží stav řešiče (`sim`) a počítá po dávkách ~100 ms; mezi nimi zpracuje zprávy
 `stop` (pozastavit – stav zůstává, lze `resume`), `reset` (zahodit vodu a vrátit zobrazení
-nádrže) i nový výpočet. Zastavení tak reaguje do ~0,3 s i při jemné mřížce.
+nádrže) i nový výpočet. Zastavení tak reaguje do ~0,3 s i při jemné mřížce. Zrušit jde i příprava
+2D modelu (stahování DMR): každá má pořadí `prep` a při dalším hlášení stavu skončí, když už není
+poslední.
+
+Tlačítka v kroku 5 odpovídají stavu simulace (`breakState`):
+
+| stav | tlačítka |
+|---|---|
+| `idle` | Spustit simulaci |
+| `running` | Pozastavit, Zrušit |
+| `paused` | Pokračovat, Spustit znovu, Smazat vlnu |
+| `done` | Pokračovat do X h (když je zadaná délka větší než spočtená), Spustit znovu, Smazat vlnu |
+
+`breakInfo.opt` drží nastavení, se kterým je vlna spočtená. Když se od něj formulář nebo hladina
+liší, panel to napíše a nové hodnoty platí až po dalším spuštění. Číselná pole hlídá `validParam`
+(meze `LIMITS` ve `store.js`), a to i v odkazu a v načteném scénáři.
+
+Síť řešiče je o 2–3 km na každou stranu větší než zobrazená oblast (docs/05). Worker proto všechna
+pole před odesláním ořízne na výřez `view` a ke každému snímku přidá `left`: kdy vlna došla k mezi
+dosahu a ke státní hranici a kolik vody za ně odteklo (`departures`).
 
 Snímky přehrávání (řídké, hloubky v cm) nesou i složky rychlosti (Int16, cm/s), takže
 průběh v připnutém bodě i šipky v libovolném čase jdou bez nového výpočtu. Po dokončení
@@ -283,9 +311,10 @@ se obnoví (`applyScenario`), viz docs/05.
 4. Dopady: obálka zátopy → RÚIAN budovy + obce → vzorkování hloubek ve footprintu.
 5. Plnění: povodí ČHMÚ v bodě paty → plocha → analogové stanice → denní řada → simulace;
    paralelně síť DIBAVOD → úsek pod hrází → přítoky, stanice v povodí → mapa a strom toků.
-6. Protržení: worker sestaví 2D úlohu na hrubší mřížce (10–40 m) pro nádrž + údolí pod hrází,
-   posílá snímky hloubek a řadu [čas, výtok z nádrže, hladina]; hladina se počítá z objemu vody
-   v buňkách nádrže přes čáru objemů (objem 2D sítě přepočtený na objem čáry při výchozí hladině).
+6. Protržení: worker sestaví 2D úlohu na hrubší mřížce (10–40 m, u velkého dosahu i 80 m) pro
+   nádrž + údolí pod hrází až po zvolený dosah (`modelArea`) a kus za ním, posílá snímky hloubek
+   a řadu [čas, výtok z nádrže, hladina]; hladina se počítá z objemu vody v buňkách nádrže přes
+   čáru objemů (objem 2D sítě přepočtený na objem čáry při výchozí hladině).
    Na konci max. hloubky a časy prvního zaplavení (hloubka > 10 cm) → dopady stejně jako v bodě 4,
    navíc nejdřívější zaplavení každé budovy a obce. Buňky nádrže (počáteční voda a napojené buňky
    s terénem pod hladinou – hrubá síť nezachytí břeh přesně) se z dopadů i mapy zaplavení vyřazují.

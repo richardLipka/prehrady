@@ -79,12 +79,40 @@ Výpočet je o 9–22 % delší než s původním stropem, protože kroků je o 
 a každý stojí víc (výchozí nastavení 4 h, 20 m, 12 km, šest výpočtů souběžně: Hostivař 22 s
 místo 18 s, Žlutice 74 s místo 68 s, Klíčava 94 s místo 81 s). Chování hlídají testy v `test/inertial.test.js`.
 
+**Mez dosahu a státní hranice.** Dosah v kroku 5 určuje jen to, kam až se vlna ukazuje. Na mezi ji
+nic nezadrží (`openEdges.js`, `damBreak.js`):
+
+- krajem sítě voda odtéká rovnoměrným proudem se sklonem posledních 400 m údolí (nejméně 1 ‰),
+  nejvýš s Fr = 1. Původní pevný sklon 1 ‰ ji v prudkém údolí vzdouval: Šance 4 km pod hrází
+  o 2,3 m, Labská o 2,4 m;
+- hladinu u kraje sítě ovlivňuje i údolí za ním. Síť proto sahá za zvolený dosah, a to o 50násobek
+  hloubky vody u hráze, nejméně o 2 km a nejvýš o 3 km. Tento pás se jen počítá, v mapě ani
+  v součtech není;
+- za státní hranicí výšky chybí. Kudy přes ni vede údolí, tudy voda odteče. Pozná se to tak, že by
+  se u zavřené hranice nadrželo přes 5 m vody. Kde řeka teče podél hranice (Dyje pod Vranovem),
+  chybí jen protější svah a hranice zůstává zavřená.
+
+Krok 5 ukazuje, kdy vlna k mezi a ke hranici dorazila a kolik vody za ně odteklo.
+
+Ověřeno na všech 141 nádržích (dosah 12 km, 4 h, síť 40 m): objem se zachovává s chybou do
+0,0004 %, k mezi dojde vlna u 37 nádrží. Hloubky před mezí se od výpočtu s větším dosahem neliší
+u nádrží Šance, Labská, Žlutice, Hostivař, Vír, Brno a Dalešice. U tří dalších vychází voda u meze
+v průměru níž: Švihov o 0,03 m, Nechranice o 0,05 m, Slezská Harta o 0,27 m. Přes státní hranici
+odtéká voda ze čtyř nádrží:
+
+| Nádrž | největší hloubka u hranice dřív | nyní | odteče přes hranici |
+|---|---|---|---|
+| Přísečnice | 79,1 m | 14,2 m | 49,2 z 49,3 mil. m³ |
+| Fláje | 37,1 m | 7,0 m | 20,8 z 21,2 mil. m³ |
+| Landštejn | 13,9 m | 2,8 m | 2,4 z 2,9 mil. m³ |
+| Osika | 10,7 m | 0,8 m | 0,4 z 1,0 mil. m³ |
+
 ## 2. Nejvyšší stav při klesání hladiny (kulminace)
 
 Řešič při každém kroku aktualizuje v buňce `hmax` a s ním **čas kulminace** `tPeak`
 (okamžik, kdy byla naposledy dosažena max. hloubka, po němž hladina klesá). Dále se ukládá:
 
-- `arrival` – první zaplavení nad 1 cm;
+- `arrival` – první zaplavení nad 10 cm;
 - `wetTime` – doba, po kterou byla buňka nad 10 cm;
 - `vmax` a směr v tom okamžiku (`vxAtMax`, `vyAtMax`);
 - `hvmax` – max. součin h·v (obálka, ne součin obálek).
@@ -169,7 +197,7 @@ Stav se zapisuje do části adresy za `#`. Příklady:
 ```
 
 Parametry: `n` nádrž, `d` body osy hráze, `h` výška hráze, `fb` rezerva, `r` rozlišení
-zátopy, `sd` strana, `m` režim průlomu, `r2` síť 2D modelu, `km` délka údolí,
+zátopy, `sd` strana, `m` režim průlomu, `r2` síť 2D modelu, `km` dosah od hráze,
 `hrs` délka simulace, `lvl` hladina, `p` připnuté body, `sim=1` spustit protržení,
 `v` výřez mapy. Uložení a načtení JSON obsahuje totéž a navíc úplný odkaz.
 

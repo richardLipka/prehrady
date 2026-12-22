@@ -23,7 +23,8 @@ English (CZ/EN switch in the header or `?lang=en`); the documentation in `docs/`
    šíření vlny (local inertial, LISFLOOD-FP) – animace hloubek, max. hloubky, čas prvního
    zaplavení, výtok z nádrže a pokles hladiny, průběžně sledované zasažené budovy a významné
    objekty (škola, hasiči, zdravotnictví…) s časem zaplavení a hloubkou, obce. U existující
-   hráze se průlom prořízne celým tělesem, jak ho zachytil DMR.
+   hráze se průlom prořízne celým tělesem, jak ho zachytil DMR. Zadaný dosah vlnu nezadrží:
+   voda přes něj i přes státní hranici odtéká dál údolím a aplikace ukáže, kolik a kdy.
 5. **Ohrožení a nejistota:** mapy max. rychlosti, kulminace, doby zaplavení a tříd ohrožení
    H1–H6 (AIDR 7-3), šipky rychlosti proudění, průběh hloubky a rychlosti v připnutém bodě,
    přerušené silnice a železnice s časem, pásmo nejistoty ze dvou mezních scénářů průlomu

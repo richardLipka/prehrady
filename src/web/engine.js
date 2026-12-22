@@ -19,7 +19,8 @@ import { DemProvider } from '../data/demProvider.js';
 import { profilePoints, analyzeDamProfile } from '../core/damProfile.js';
 import { findDamSegment, tributarySummary, flowAcross } from '../core/riverNet.js';
 import { loadNet, geomsInBBox, geomsOf } from '../data/riverData.js';
-import { refineFlood, shorelines } from '../core/shoreline.js';
+import { refineFlood, fineBed, shorelines, waterMesh, shoreBand, damSide } from '../core/shoreline.js';
+import { waveMap, waveSurface, waveBuffers } from '../core/waveSurface.js';
 import { store, P, setStatus, setParam, DEFAULT_PARAMS, readyText, docTitle } from './store.js';
 import { t as tr, locale, getLang, setLangCore } from '../core/i18n.js';
 
@@ -278,7 +279,7 @@ function resetAll() {
   for (const p of S.probes) map.removeLayer(p.mk);
   S.probes = [];
   Object.assign(S, { res: null, level: null, resCells: null, sharp: null, fine: null, existing: null, flow: null, ws: null, analogs: null, trib: null, tribSel: null, tribByTok: null, dambreak: null });
-  stopPlayback(); V3.playT = null; V3.dcache = []; V3.maps = new Map(); V3.surf = null; V3.hover = null;
+  stopPlayback(); V3.playT = null; V3.dcache = []; V3.maps = new Map(); V3.surf = null; V3.pool = null; V3.hover = null; flood = null;
   V2.D = null;
   if (store.get().v3.open) close3D();
   if (V3.view) { V3.view.dispose(); V3.view = null; }
@@ -369,7 +370,7 @@ function onReservoir(m) {
     set((s) => ({ params: { ...s.params, mode: /beton|zdiv/i.test(e.typ_hraze ?? '') ? 'instant' : 'overtopping' } }));
     existing = {
       nazev: e.nazev, tok: e.tok, typ: e.typ_hraze, vyska: e.vyska_hraze, zs: e.zs, official: o, bed: e.bed, fit: e.fit,
-      ref: e.ref, crest: e.crest, waterPolyArea: e.waterPolyArea, a05: e.a05, bathySource: !!e.bathySource, modelVolumeRef: e.modelVolumeRef, modelAreaZas: e.modelAreaZas, officialAreaZas: e.officialAreaZas, officialAreaSrc: e.officialAreaSrc,
+      ref: e.ref, crest: e.crest, waterPolyArea: e.waterPolyArea, scan: e.scan ?? null, a05: e.a05, bathySource: !!e.bathySource, modelVolumeRef: e.modelVolumeRef, modelAreaZas: e.modelAreaZas, officialAreaZas: e.officialAreaZas, officialAreaSrc: e.officialAreaSrc,
     };
     for (const t of e.warnings) w.push({ text: t });
   }
@@ -440,19 +441,41 @@ async function drawReservoir() {
 // ---------------------------------------------------------------- ostrý okraj (DMR 5G 2 m)
 let sharpTimer = null, sharpSeq = 0;
 const FINE_RES = 2, FINE_MAX_CELLS = 9e6;
+const beds = new WeakMap(); // mřížka → { r, z }
+/** Výšky na mřížce včetně dna existující nádrže; na hladině nezávisí, takže stačí spočítat jednou. */
+function bedOn(grid) {
+  const r = S.res, e = S.existing;
+  if (!e || grid === r.grid) return grid.data;
+  let b = beds.get(grid);
+  if (b?.r !== r) beds.set(grid, b = { r, z: fineBed(grid, r.grid, { carvedBelow: e.zs, water: e.water }) });
+  return b.z;
+}
+/** Nakreslená hráz v DMR není, vodu u ní ohraničí osa; skutečnou hráz obsahuje DMR. */
+const drawnDamSide = (r) => (!S.existing && S.damLine && r.side ? damSide(S.damLine, r.side, 3 * r.grid.res) : undefined);
+let flood = null;
+/** Zátopa při aktuální hladině na dané mřížce i s břehovou čárou (společná pro mapu a 3D). */
+function floodOn(grid) {
+  const r = S.res, h = S.level;
+  if (flood?.r === r && flood.h === h && flood.grid === grid) return flood;
+  const dam = drawnDamSide(r), f = refineFlood(grid, r.grid, r.levels, h, { bed: bedOn(grid), dam });
+  return (flood = { r, h, grid, dam, ...f, lines: shorelines(grid, f.depth, f.z, h, { dam }) });
+}
+/** Obálka zatopené oblasti při aktuální hladině s okrajem dvou buněk (5514). */
+function floodBox() {
+  const [c0, r0, c1, r1] = S.resCells, g = S.res.grid, pad = 2 * g.res;
+  return [g.xmin + c0 * g.res - pad, g.ymax - (r1 + 1) * g.res - pad, g.xmin + (c1 + 1) * g.res + pad, g.ymax - r0 * g.res + pad];
+}
+const covers = (o, i) => !!o && o[0] <= i[0] && o[1] <= i[1] && o[2] >= i[2] && o[3] >= i[3];
 async function drawSharp() {
   const r = S.res, h = S.level;
   if (!r || !S.resCells || S.dambreak?.grid) return;
   const seq = ++sharpSeq;
-  const [c0, r0, c1, r1] = S.resCells, g = r.grid;
-  const pad = 2 * g.res;
-  const bb = [g.xmin + c0 * g.res - pad, g.ymax - (r1 + 1) * g.res - pad, g.xmin + (c1 + 1) * g.res + pad, g.ymax - r0 * g.res + pad];
+  const g = r.grid, bb = floodBox();
   const cells = ((bb[2] - bb[0]) / FINE_RES) * ((bb[3] - bb[1]) / FINE_RES);
   let fine;
   if (cells > FINE_MAX_CELLS) fine = g;
   else {
-    const have = S.fine && S.fine.bbox[0] <= bb[0] && S.fine.bbox[1] <= bb[1] && S.fine.bbox[2] >= bb[2] && S.fine.bbox[3] >= bb[3];
-    if (!have) {
+    if (!covers(S.fine?.bbox, bb)) {
       const big = [bb[0] - 300, bb[1] - 300, bb[2] + 300, bb[3] + 300];
       const use = ((big[2] - big[0]) * (big[3] - big[1])) / FINE_RES ** 2 <= FINE_MAX_CELLS ? big : bb;
       status(tr('Načítám DMR 5G (2 m) pro okraj zátopy…', 'Loading DMR 5G (2 m) for the flood edge…'), 'busy');
@@ -462,8 +485,7 @@ async function drawSharp() {
     fine = S.fine.grid;
   }
   if (seq !== sharpSeq || S.level !== h || S.res !== r) return;
-  const rf = refineFlood(fine, g, r.levels, h, { carvedBelow: S.existing?.zs });
-  const lines = shorelines(fine, rf.depth, rf.z, h);
+  const rf = floodOn(fine);
   const dmax = h - r.zFoot;
   const { canvas, bounds } = renderGrid(fine, (i) => (rf.depth[i] > 0 ? depthColor(rf.depth[i], dmax) : null), null, 2600);
   const url = await canvasUrl(canvas);
@@ -472,9 +494,9 @@ async function drawSharp() {
   S.overlay = L.imageOverlay(url, bounds, { opacity: 0.85 }).addTo(map);
   S.overlay._url = url;
   if (S.shoreLayer) map.removeLayer(S.shoreLayer);
-  S.shoreLayer = L.polyline(lines.filter((l) => l.length > 2).map((l) => l.map(([x, y]) => toWgs(x, y).reverse())),
+  S.shoreLayer = L.polyline(rf.lines.filter((l) => l.length > 2).map((l) => l.map(([x, y]) => toWgs(x, y).reverse())),
     { color: '#08306b', weight: 1.3, opacity: 0.9, renderer: shoreRenderer, interactive: false }).addTo(map);
-  S.sharp = { grid: fine, depth: rf.depth, z: rf.z, h, area: rf.area };
+  S.sharp = rf;
   set({ sharpInfo: { area: rf.area, src: fine === g ? tr('subpixelové čáry', 'sub-pixel lines') : 'DMR 5G 2 m' } });
   refreshProbes();
 }
@@ -598,15 +620,7 @@ async function open3D() {
   let grid;
   try { grid = await dem.getGrid(bb, res, (d, t) => set3({ info: `DMR ${d}/${t}` })); } catch (e) { set3({ info: tr('DMR se nepodařilo načíst: ', 'Failed to load the DEM: ') + e.message }); return; }
   if (seq !== V3.seq) return;
-  if (S.existing && S.res) {
-    const rg = S.res.grid;
-    for (let i = 0; i < grid.data.length; i++) {
-      const [x, y] = grid.center(i);
-      if (rg.indexOf(x, y) < 0) continue;
-      const z = rg.sample(x, y);
-      if (z < grid.data[i]) grid.data[i] = z;
-    }
-  }
+  if (S.existing && S.res) grid.data = bedOn(grid);
   V3.bbox = [grid.xmin, grid.ymax - grid.height * grid.res, grid.xmin + grid.width * grid.res, grid.ymax];
   V3.view.resize?.();
   V3.view.setTerrain(grid);
@@ -726,15 +740,6 @@ function draw2DPlay() {
   }
   V2.ctx.putImageData(V2.img, 0, 0);
 }
-function vertexMap(grid) {
-  let m = V3.maps.get(grid);
-  if (m) return m;
-  const tg = V3.view.grid, N = tg.width * tg.height;
-  m = new Int32Array(N);
-  for (let i = 0; i < N; i++) { const [x, y] = tg.center(i); m[i] = grid.indexOf(x, y); }
-  V3.maps.set(grid, m);
-  return m;
-}
 function depthLut(dmax) {
   const lut = new Uint8Array(768);
   for (let k = 0; k < 256; k++) { const c = depthColor((k / 255) * dmax, dmax); lut[3 * k] = c[0]; lut[3 * k + 1] = c[1]; lut[3 * k + 2] = c[2]; }
@@ -745,38 +750,68 @@ function update3DWater() {
   if (!v?.terrain) return;
   const mode = P().v3water;
   if (mode === 'none') { v.hideWater(); return; }
-  const tg = v.grid, Nv = tg.width * tg.height;
-  if (!V3.surf || V3.surf.length !== Nv) { V3.surf = new Float32Array(Nv); V3.depth = new Float32Array(Nv); }
-  const surf = V3.surf, dep = V3.depth;
-  surf.fill(NaN);
   const D = S.dambreak;
   if (mode === 'auto' && D?.grid && D.z && (D.h || D.hmax)) {
-    const vm = vertexMap(D.grid);
-    let A = D.h ?? D.hmax, B = null, f = 0;
-    if (V3.playT != null && D.rec?.t.length) ({ A, B, f } = waveAt(D, V3.playT));
-    const z = D.z;
-    for (let i = 0; i < Nv; i++) {
-      const j = vm[i];
-      if (j < 0) continue;
-      const h = B ? A[j] + (B[j] - A[j]) * f : A[j];
-      if (h > 0.05) { surf[i] = z[j] + h; dep[i] = h; }
-    }
+    const tg = v.grid;
+    if (V3.surf?.surf.length !== tg.data.length) V3.surf = waveBuffers(tg.data.length);
+    if (!V3.maps.has(D.grid)) V3.maps.set(D.grid, waveMap(D.grid, tg));
+    const frame = V3.playT != null && D.rec?.t.length ? waveAt(D, V3.playT) : { A: D.h ?? D.hmax };
+    const { surf, depth } = waveSurface(V3.maps.get(D.grid), D.grid.width, D.z, frame, tg, V3.surf);
     V3.lut10 ??= depthLut(10);
-    v.updateWater(surf, dep, V3.lut10, 10);
+    v.updateWater(surf, depth, V3.lut10, 10);
     return;
   }
-  const r = S.res;
-  if (!r) { v.hideWater(); return; }
-  const lv = S.level, sh = S.sharp?.h === lv ? S.sharp : null;
-  const mapR = vertexMap(r.grid), mapS = sh ? vertexMap(sh.grid) : null;
-  for (let i = 0; i < Nv; i++) {
-    if (mapS) { const k = mapS[i]; if (k >= 0) { if (sh.depth[k] > 0) { surf[i] = lv; dep[i] = sh.depth[k]; } continue; } }
-    const j = mapR[i];
-    if (j >= 0 && r.levels[j] <= lv) { surf[i] = lv; dep[i] = lv - r.grid.data[j]; }
-  }
-  const dmax = Math.max(1, lv - r.zFoot);
+  if (S.res) updatePool(v); else v.hideWater();
+}
+/**
+ * Klidná hladina nádrže ve 3D: tatáž břehová čára jako v mapě. Zdroj je nejjemnější mřížka,
+ * kterou máme: DMR 5G (2 m) načtený pro ostrý okraj, síť zátopy, nebo terén 3D.
+ */
+function updatePool(v) {
+  const r = S.res, h = S.level, tg = v.grid;
+  const fine = P().sharp && S.resCells && covers(S.fine?.bbox, floodBox()) ? S.fine.grid : null;
+  const grid = [fine, r.grid, tg].reduce((a, b) => (a && a.res <= b.res ? a : b));
+  const P0 = V3.pool;
+  if (v.pool && P0 && P0.r === r && P0.h === h && P0.grid === grid && P0.tg === tg) return;
+  V3.pool = { r, h, grid, tg };
+  const f = floodOn(grid), origin = v.origin();
+  const mesh = waterMesh(grid, f.depth, f.z, h, { dam: f.dam, bbox: v.extent(), origin });
+  const band = shoreBand(tg, grid, f.depth, f.z, h, mesh.edge, { origin });
+  const dmax = Math.max(1, h - r.zFoot);
   if (V3.lutMax !== dmax) { V3.lutMax = dmax; V3.lutR = depthLut(dmax); }
-  v.updateWater(surf, dep, V3.lutR, dmax);
+  v.setPool({
+    level: h, mesh, band, lines: f.lines,
+    color: depthTexture(f, V3.lutR, dmax),
+    at: (x, y) => { const i = grid.indexOf(x, y); return i >= 0 && f.depth[i] > 0; },
+  });
+}
+/**
+ * Barvy hloubky do textury (nejvýš 2048 px na delší stranu). Souš má barvu nejmělčí vody, jen
+ * bod hned vedle vody barvu její hloubky – jinak by se do hluboké vody u hráze prolínal světlý lem.
+ */
+function depthTexture({ grid: g, depth }, lut, dmax) {
+  const k = Math.max(1, Math.max(g.width, g.height) / 2048), width = Math.round(g.width / k), height = Math.round(g.height / k);
+  const shade = new Uint8Array(width * height), wet = new Uint8Array(width * height);
+  for (let r = 0, p = 0; r < height; r++) {
+    const row = Math.min(g.height - 1, Math.floor((r + 0.5) * g.height / height)) * g.width;
+    for (let c = 0; c < width; c++, p++) {
+      const d = depth[row + Math.min(g.width - 1, Math.floor((c + 0.5) * g.width / width))];
+      if (d > 0) { wet[p] = 1; shade[p] = Math.min(255, (d / dmax * 255) | 0); }
+    }
+  }
+  for (let r = 1; r < height - 1; r++) for (let c = 1, p = r * width + 1; c < width - 1; c++, p++) {
+    if (!wet[p]) continue;
+    for (let dr = -width; dr <= width; dr += width) for (let dc = -1; dc <= 1; dc++) {
+      const q = p + dr + dc;
+      if (!wet[q] && shade[q] < shade[p]) shade[q] = shade[p];
+    }
+  }
+  const data = new Uint8Array(4 * width * height);
+  for (let p = 0, o = 0; p < shade.length; p++, o += 4) {
+    const q = 3 * shade[p];
+    data[o] = lut[q]; data[o + 1] = lut[q + 1]; data[o + 2] = lut[q + 2]; data[o + 3] = 255;
+  }
+  return { data, width, height, bbox: g.bbox };
 }
 function schedule3D() {
   if (!V3.view || !store.get().v3.open || V3.playing) return;
@@ -1800,7 +1835,7 @@ export const engine = {
   startDrawing, finishDrawing, cancelDrawing: () => finishDrawing(true), undoPoint, clearDam, compute, loadExisting,
   paramsChanged: () => scheduleProfile(), hoverProfile,
   // nádrž
-  setLevel, setSharp: () => { if (S.res) drawReservoir(); }, exportCsv, exportGeojson, impacts,
+  setLevel, setSharp: () => { if (S.res) { drawReservoir(); schedule3D(); } }, exportCsv, exportGeojson, impacts,
   // plnění a přítoky
   stationChanged: updateMzpFromStation, areaChanged: updateMzpFromStation, mzpChanged: updateFillEstimate, simulateFill, selectTok,
   // protržení

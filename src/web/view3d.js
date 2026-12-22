@@ -1,9 +1,13 @@
 // 3D pohled (three.js): terén z DMR jako mřížka v EPSG:5514, potažený podkladovou mapou
-// ČÚZK exportovanou přímo v S-JTSK (bez přepočtu), voda (nádrž nebo vlna) jako
-// průsvitná plocha, toky a hráz. Převýšení = měřítko osy z celé scény (group.scale.z),
-// takže jeho změna nic nepřepočítává.
+// ČÚZK exportovanou přímo v S-JTSK (bez přepočtu), voda jako průsvitná plocha, toky a hráz.
+// Klidná hladina nádrže je vodorovná síť oříznutá břehovou čárou (setPool), vlna se kreslí na
+// vrcholech terénní mřížky (updateWater), protože se mění s každým snímkem. Převýšení =
+// měřítko osy z celé scény (group.scale.z), takže jeho změna nic nepřepočítává.
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
+
+/** Vzhled vodní plochy (klidná hladina i vlna). */
+const WATER = { transparent: true, opacity: 0.8, shininess: 90, specular: 0x6688aa, depthWrite: false };
 
 export class View3D {
   constructor(host) {
@@ -54,7 +58,7 @@ export class View3D {
     }
   }
 
-  /** Výška povrchu (terén, nebo hladina, je-li výš a voda je vidět) v lokálních souřadnicích. */
+  /** Výška povrchu (terén, nebo viditelná hladina, je-li výš) v lokálních souřadnicích. */
   surfaceAt(lx, ly) {
     const g = this.grid, W = g.width;
     const fc = (lx + this.cx - g.xmin) / g.res - 0.5, fr = (g.ymax - ly - this.cy) / g.res - 0.5;
@@ -63,6 +67,7 @@ export class View3D {
     const tx = fc - c, ty = fr - r, i = r * W + c;
     const bil = (a) => (1 - ty) * ((1 - tx) * a[3 * i + 2] + tx * a[3 * (i + 1) + 2]) + ty * ((1 - tx) * a[3 * (i + W) + 2] + tx * a[3 * (i + W + 1) + 2]);
     const t = bil(this.tpos);
+    if (this.pool?.visible) return this.poolAt(lx + this.cx, ly + this.cy) ? Math.max(t, this.pool.position.z) : t;
     return this.water?.visible ? Math.max(t, bil(this.water.geometry.attributes.position.array)) : t;
   }
 
@@ -149,7 +154,7 @@ export class View3D {
    * Vrcholy ve středech buněk, UV na obálku mřížky.
    */
   setTerrain(grid) {
-    this._drop('terrain'); this._drop('water'); this._drop('lines'); this._drop('dam');
+    this.clearPool(); this._drop('terrain'); this._drop('water'); this._drop('lines'); this._drop('dam');
     this.grid = grid;
     const W = grid.width, H = grid.height, z = grid.data;
     let z0 = Infinity, z1 = -Infinity;
@@ -167,21 +172,119 @@ export class View3D {
       uv[2 * i + 1] = 1 - (r + 0.5) / H;
     }
     this.tpos = pos;
-    const idx = [];
-    for (let r = 0; r + 1 < H; r++) for (let c = 0; c + 1 < W; c++) {
-      const a = r * W + c, b = a + 1, d = a + W, e = d + 1;
-      if (z[a] !== z[a] || z[b] !== z[b] || z[d] !== z[d] || z[e] !== z[e]) continue;
-      idx.push(a, d, b, b, d, e);
-    }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    g.setIndex(new THREE.Uint32BufferAttribute(idx, 1));
+    g.setIndex(this._terrainIndex());
     g.computeVertexNormals();
     const m = new THREE.MeshLambertMaterial({ color: 0xd8d2c4 });
     this.terrain = new THREE.Mesh(g, m);
     this.world.add(this.terrain);
     this.render();
+  }
+
+  /** Trojúhelníky terénu; čtverce s mask[i] = 1 (levý horní vrchol i) a bez dat se vynechají. */
+  _terrainIndex(mask) {
+    const { width: W, height: H, data: z } = this.grid;
+    const idx = new Uint32Array((W - 1) * (H - 1) * 6);
+    let k = 0;
+    for (let r = 0; r + 1 < H; r++) for (let c = 0; c + 1 < W; c++) {
+      const a = r * W + c, b = a + 1, d = a + W, e = d + 1;
+      if (mask?.[a] || z[a] !== z[a] || z[b] !== z[b] || z[d] !== z[d] || z[e] !== z[e]) continue;
+      idx[k++] = a; idx[k++] = d; idx[k++] = b; idx[k++] = b; idx[k++] = d; idx[k++] = e;
+    }
+    return new THREE.BufferAttribute(idx.slice(0, k), 1);
+  }
+
+  /**
+   * Klidná hladina nádrže: vodorovná síť oříznutá břehovou čárou a terén podél ní zjemněný,
+   * takže ho voda protíná v téže vrstevnici, jakou kreslí mapa.
+   * @param {object} p
+   * @param {number} p.level hladina [m n. m.]
+   * @param {{pos:Float32Array, idx:Uint32Array}} p.mesh waterMesh s počátkem `origin()`
+   * @param {number[][][]} p.lines břehové čáry (5514)
+   * @param {object|null} p.band shoreBand s počátkem `origin()`
+   * @param {{data:Uint8Array, width:number, height:number, bbox:number[]}} p.color barvy hloubky
+   *   (RGBA, první řádek nahoře)
+   * @param {(x:number, y:number) => boolean} p.at je v bodě (5514) voda?
+   */
+  setPool({ level, mesh, lines, band, color, at }) {
+    if (!this.terrain) return;
+    this.clearPool();
+    const flat = (n) => { const a = new Float32Array(3 * n); for (let i = 2; i < a.length; i += 3) a[i] = 1; return a; };
+    const n = mesh.pos.length / 2, pos = new Float32Array(3 * n), uv = new Float32Array(2 * n);
+    const [x0, y0, x1, y1] = color.bbox, sx = 1 / (x1 - x0), sy = 1 / (y1 - y0);
+    for (let i = 0; i < n; i++) {
+      pos[3 * i] = mesh.pos[2 * i]; pos[3 * i + 1] = mesh.pos[2 * i + 1];
+      uv[2 * i] = (mesh.pos[2 * i] + this.cx - x0) * sx; uv[2 * i + 1] = (y1 - mesh.pos[2 * i + 1] - this.cy) * sy;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(flat(n), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(new THREE.BufferAttribute(mesh.idx, 1));
+    const tex = new THREE.DataTexture(color.data, color.width, color.height, THREE.RGBAFormat);
+    tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = true; tex.needsUpdate = true;
+    this.pool = new THREE.Mesh(geo, new THREE.MeshPhongMaterial({ map: tex, ...WATER }));
+    this.pool.position.z = level - this.z0;
+    this.pool.renderOrder = 2;
+    this.poolAt = at;
+    this.world.add(this.pool);
+
+    if (band) {
+      const m = band.pos.length / 3, nor = new Float32Array(3 * m), tuv = new Float32Array(2 * m);
+      const tn = this.terrain.geometry.attributes.normal.array, tt = this.terrain.geometry.attributes.uv.array, g = this.grid, W = g.width;
+      for (let i = 0; i < m; i++) {
+        // stínování i podklad jako u okolního hrubého terénu, aby pás nebyl vidět
+        const fc = (band.pos[3 * i] + this.cx - g.xmin) / g.res - 0.5, fr = (g.ymax - band.pos[3 * i + 1] - this.cy) / g.res - 0.5;
+        const c = Math.max(0, Math.min(W - 2, Math.floor(fc))), r = Math.max(0, Math.min(g.height - 2, Math.floor(fr)));
+        const tx = fc - c, ty = fr - r, q = r * W + c;
+        const bil = (a, s, k) => (1 - ty) * ((1 - tx) * a[s * q + k] + tx * a[s * (q + 1) + k]) + ty * ((1 - tx) * a[s * (q + W) + k] + tx * a[s * (q + W + 1) + k]);
+        for (let k = 0; k < 3; k++) nor[3 * i + k] = bil(tn, 3, k);
+        for (let k = 0; k < 2; k++) tuv[2 * i + k] = bil(tt, 2, k);
+      }
+      const bg = new THREE.BufferGeometry();
+      bg.setAttribute('position', new THREE.BufferAttribute(band.pos, 3));
+      bg.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      bg.setAttribute('uv', new THREE.BufferAttribute(tuv, 2));
+      bg.setIndex(new THREE.BufferAttribute(band.idx, 1));
+      this.band = new THREE.Mesh(bg, this.terrain.material); // sdílený materiál: podklad se mění u obou
+      this.world.add(this.band);
+      this.terrain.geometry.setIndex(this._terrainIndex(band.mask));
+    }
+
+    const g = this.grid, bx0 = g.xmin + g.res / 2, bx1 = g.xmin + (g.width - 0.5) * g.res, by1 = g.ymax - g.res / 2, by0 = g.ymax - (g.height - 0.5) * g.res;
+    const inside = (p) => p[0] >= bx0 && p[0] <= bx1 && p[1] >= by0 && p[1] <= by1;
+    const lp = [];
+    for (const l of lines) for (let k = 1; k < l.length; k++) if (inside(l[k - 1]) && inside(l[k])) lp.push(l[k - 1][0] - this.cx, l[k - 1][1] - this.cy, 0, l[k][0] - this.cx, l[k][1] - this.cy, 0);
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
+    this.shore = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x08306b, transparent: true, opacity: 0.9 }));
+    this.shore.position.z = level - this.z0 + 0.25;
+    this.shore.renderOrder = 3;
+    this.world.add(this.shore);
+    if (this.water) this.water.visible = false;
+    this.render();
+  }
+
+  /** Počátek místních souřadnic [x, y, z] (5514, m n. m.) pro sítě předávané do setPool. */
+  origin() { return [this.cx, this.cy, this.z0]; }
+
+  /** Obálka vrcholů terénu (5514). */
+  extent() {
+    const g = this.grid, k = g.res / 2;
+    return [g.xmin + k, g.ymax - g.height * g.res + k, g.xmin + g.width * g.res - k, g.ymax - k];
+  }
+
+  clearPool() {
+    this._drop('pool'); this._drop('shore');
+    this.poolAt = null;
+    if (!this.band) return;
+    this.world.remove(this.band);
+    this.band.geometry.dispose(); // materiál patří terénu
+    this.band = null;
+    this.terrain?.geometry.setIndex(this._terrainIndex());
   }
 
   /** Podkladová mapa jako textura terénu (URL obrázku v obálce mřížky). */
@@ -211,11 +314,13 @@ export class View3D {
    * Voda na vrcholech terénní mřížky – pevná topologie, při každém snímku se jen přepíší
    * výšky a barvy (plynulé přehrávání). surf[i] = hladina [m n. m.] nebo NaN (sucho),
    * depth[i] = hloubka; lut = 256 barev [r,g,b,…] pro hloubku 0…dmax.
-   * Suché vrcholy leží 0,5 m pod terénem, takže okraj vody protne terén zhruba v místě břehu
-   * a zcela suché trojúhelníky zakryje terén.
+   * Hladina (waveSurface) pokračuje vodorovně i kousek do břehu pod terén, takže okraj vody
+   * vznikne jejich průnikem. Suché vrcholy leží 0,5 m pod terénem: zcela suché trojúhelníky
+   * terén zakryje.
    */
   updateWater(surf, depth, lut, dmax) {
     if (!this.terrain) return;
+    this.clearPool();
     const g = this.grid, W = g.width, H = g.height, N = W * H;
     if (!this.water) {
       const pos = new Float32Array(N * 3), nor = new Float32Array(N * 3), col = new Float32Array(N * 3);
@@ -231,8 +336,7 @@ export class View3D {
       geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
       geo.setAttribute('color', new THREE.BufferAttribute(col, 3).setUsage(THREE.DynamicDrawUsage));
       geo.setIndex(new THREE.BufferAttribute(idx, 1));
-      const m = new THREE.MeshPhongMaterial({ vertexColors: true, transparent: true, opacity: 0.8, shininess: 90, specular: 0x6688aa, depthWrite: false });
-      this.water = new THREE.Mesh(geo, m);
+      this.water = new THREE.Mesh(geo, new THREE.MeshPhongMaterial({ vertexColors: true, ...WATER }));
       this.water.renderOrder = 2;
       this.water.frustumCulled = false;
       this.world.add(this.water);
@@ -258,7 +362,9 @@ export class View3D {
   }
 
   hideWater() {
-    if (this.water) { this.water.visible = false; this.render(); }
+    this.clearPool();
+    if (this.water) this.water.visible = false;
+    this.render();
   }
 
   /** Čáry nad terénem: [{pts:[[x,y],…] (5514), color:'css', lift?}] */
@@ -344,6 +450,7 @@ export class View3D {
   dispose() {
     this.ro.disconnect();
     if (this.marker) this.scene.remove(this.marker);
+    this.clearPool();
     for (const k of ['terrain', 'water', 'lines', 'dam']) this._drop(k);
     this.controls.dispose();
     this.renderer.dispose();

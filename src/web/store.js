@@ -48,7 +48,7 @@ export const DEFAULT_PARAMS = {
   // nádrž
   sharp: true,
   // plnění
-  station: 0, area: '', mzp: '', rain: '', evap: '',
+  station: -1, area: '', mzp: '', rain: '', evap: '',
   // protržení
   mode: 'overtopping', res2d: 20, km: 12, hours: 4, view: 'hmax', showVel: false,
   // 3D a přehrávač

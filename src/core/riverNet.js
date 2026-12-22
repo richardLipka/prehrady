@@ -161,6 +161,69 @@ export function flowAcross(net, geoms, seg, damLine, dist = 60) {
   const up = sx == null ? pts[0] : at(sx - dist), down = sx == null ? pts[pts.length - 1] : at(sx + dist);
   return { up, down, crossing: sx != null, name: net.tokName[net.tok[seg]] || '' };
 }
+/**
+ * Průměrný průtok Qa [m³/s] na konci každého úseku: součet odtoku ze všech úseků proti proudu.
+ * @param {ArrayBuffer} buf odtok.bin (tools/prepare-odtok.mjs – z Qa vodních útvarů ČHMÚ)
+ */
+export function addRunoff(net, buf) {
+  const { N, next, area, upStart } = net, dv = new DataView(buf);
+  if (dv.getInt32(0, true) !== N) throw new Error('odtok.bin does not match sit.bin');
+  const q = new Uint16Array(buf.slice(4, 4 + 2 * N)), upQ = new Float64Array(N);
+  for (let i = 0; i < N; i++) upQ[i] = area[i] * q[i] * 1e-5;
+  for (let o = 8 + 2 * N, k = dv.getInt32(4 + 2 * N, true); k > 0; k--, o += 8) upQ[dv.getInt32(o, true)] += dv.getFloat32(o + 4, true);
+  const rem = Int32Array.from({ length: N }, (_, j) => upStart[j + 1] - upStart[j]), queue = new Int32Array(N);
+  let qh = 0, qt = 0;
+  for (let i = 0; i < N; i++) if (!rem[i]) queue[qt++] = i;
+  while (qh < qt) {
+    const i = queue[qh++], j = next[i];
+    upQ[i] = Math.max(upQ[i], 0);
+    if (j < 0) continue;
+    upQ[j] += upQ[i];
+    if (--rem[j] === 0) queue[qt++] = j;
+  }
+  net.upQ = upQ;
+  return net;
+}
+
+/** Úsek sítě nejblíž bodu – jen pro odtok, když osa hráze žádný tok nekříží. */
+export function nearestSegment(net, [x, y]) {
+  let best = -1, bd = Infinity;
+  for (let i = 0; i < net.N; i++) { const d = (net.mx[i] - x) ** 2 + (net.my[i] - y) ** 2; if (d < bd) { bd = d; best = i; } }
+  return best;
+}
+
+/** Úseky téhož toku pod úsekem seg, dokud povodí nepřeroste `maxArea` [km²]. */
+export function downstreamOf(net, seg, maxArea) {
+  const out = [];
+  for (let i = net.next[seg]; i >= 0 && net.tok[i] === net.tok[seg] && net.upArea[i] <= maxArea && out.length < 1e4; i = net.next[i]) out.push(i);
+  return out;
+}
+
+/**
+ * Vodoměrné stanice ležící na zadaných úsecích: do 250 m od koryta, při shodě jména toku do 600 m.
+ * @param {{x,y,tok}[]} stations se souřadnicemi v EPSG:5514
+ * @param {Map<number, number[][]>} geoms geometrie úseků (chybí-li, platí střed úseku)
+ */
+export function stationsOn(net, stations, segs, geoms) {
+  const norm = (s) => (s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const i of segs) { x0 = Math.min(x0, net.mx[i]); x1 = Math.max(x1, net.mx[i]); y0 = Math.min(y0, net.my[i]); y1 = Math.max(y1, net.my[i]); }
+  const out = [];
+  for (const s of stations) {
+    if (s.x < x0 - 600 || s.x > x1 + 600 || s.y < y0 - 600 || s.y > y1 + 600) continue;
+    let best = null, bd = Infinity;
+    for (const i of segs) {
+      if (Math.abs(net.mx[i] - s.x) > 3000 || Math.abs(net.my[i] - s.y) > 3000) continue;
+      let d = Math.hypot(net.mx[i] - s.x, net.my[i] - s.y);
+      for (const p of geoms.get(i) ?? []) d = Math.min(d, Math.hypot(p[0] - s.x, p[1] - s.y));
+      const same = norm(net.tokName[net.tok[i]]).startsWith(norm(s.tok).split(' ')[0]);
+      const score = d - (same ? 400 : 0);
+      if (score < bd) { bd = score; best = { i, d, same }; }
+    }
+    if (best && (best.d < 250 || (best.same && best.d < 600))) out.push({ ...s, seg: best.i, upArea: net.upArea[best.i] });
+  }
+  return out;
+}
 
 /** Název toku k zobrazení (velká část úseků DIBAVOD název nemá). */
 export const streamName = (name) => name || tr('(bezejmenný tok)', '(unnamed stream)');
@@ -187,7 +250,7 @@ export function tributarySummary(net, dam, upstream = upstreamOf(net, dam)) {
     // ústí toku v povodí: úsek, za kterým tok končí (další úsek je jiný tok) nebo profil hráze
     const j = net.next[i];
     const isMouth = i === dam || j < 0 || !inSet[j] || net.tok[j] !== t;
-    if (isMouth && net.upArea[i] > e.area) { e.area = net.upArea[i]; e.mouth = i; e.into = i === dam ? -1 : net.tok[j]; }
+    if (isMouth && net.upArea[i] > e.area) { e.area = net.upArea[i]; e.mouth = i; e.qa = net.upQ?.[i] ?? null; e.into = i === dam ? -1 : net.tok[j]; }
   }
   const main = net.tok[dam];
   const roots = [];
@@ -197,5 +260,5 @@ export function tributarySummary(net, dam, upstream = upstreamOf(net, dam)) {
   }
   for (const e of toks.values()) e.children.sort((a, b) => b.area - a.area);
   roots.sort((a, b) => (a.tok === main ? -1 : b.tok === main ? 1 : b.area - a.area));
-  return { total: net.upArea[dam], main, toks, roots, upstream };
+  return { total: net.upArea[dam], qa: net.upQ?.[dam] ?? null, main, toks, roots, upstream };
 }

@@ -1,22 +1,24 @@
 // Načítání říční sítě DIBAVOD z public/data/toky (viz tools/prepare_data.py, prepare_toky).
-// Topologie celé ČR (sit.bin ~6 MB + toky.json ~2,7 MB) se načte jednou při první analýze;
+// Topologie celé ČR (sit.bin ~6 MB, toky.json ~2,7 MB, odtok.bin ~0,5 MB) se načte jednou při první analýze;
 // geometrie jen v dlaždicích 10 × 10 km, kde leží úseky řešeného povodí.
-import { decodeNet, decodeCoords } from '../core/riverNet.js';
+import { decodeNet, addRunoff, decodeCoords } from '../core/riverNet.js';
 
 const base = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || '/';
 let netP, idxP;
 const tiles = new Map();
 
-async function get(url, kind) {
+let get = async (url, kind) => {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   return kind === 'bin' ? r.arrayBuffer() : r.json();
-}
+};
+/** Umožní jiný způsob načítání (např. ze souborů v Node). */
+export function setRiverLoader(fn) { get = fn; }
 
 export function loadNet() {
   return (netP ??= (async () => {
-    const [buf, toky] = await Promise.all([get(`${base}data/toky/sit.bin`, 'bin'), get(`${base}data/toky/toky.json`)]);
-    return decodeNet(buf, toky);
+    const [buf, toky, runoff] = await Promise.all([get(`${base}data/toky/sit.bin`, 'bin'), get(`${base}data/toky/toky.json`), get(`${base}data/toky/odtok.bin`, 'bin')]);
+    return addRunoff(decodeNet(buf, toky), runoff);
   })().catch((e) => { netP = null; throw e; }));
 }
 

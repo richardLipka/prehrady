@@ -19,14 +19,14 @@ import { ArrowLayer, speedColor } from './arrows.js';
 import { createLineTracker, addLines, lineStates, cutSegments, byRoad, floodedLines, lineName, CUT_DEPTH } from '../core/lineTracker.js';
 import { tiedCrest, heightOption, heightOptions } from '../core/damHeights.js';
 import { createTracker, addFeatures, refreshTracker, depthsAt, trackerSummary, affectedList, objectType } from '../core/buildingTracker.js';
-import { loadStations, loadClimate, watershedAt, siteArea, loadDaily, dailyAvailable } from '../data/hydro.js';
+import { loadStations, loadClimate, watershedAt, siteArea, isLocalStream, loadDaily, dailyAvailable } from '../data/hydro.js';
 import { cacheStats, clearTileCache } from '../data/tileCache.js';
-import { pickAnalogStations, transferCharacteristics, mzp, waterBalance, monthly, fillingStatistics, distKm } from '../core/inflow.js';
+import { usableStations, streamCharacteristics, transferCharacteristics, MAX_AREA_RATIO, mzp, waterBalance, monthly, fillingStatistics, distKm } from '../core/inflow.js';
 import { climateAt, TYPICAL } from '../core/climate.js';
 import { renderGrid, canvasUrl, depthColor, timeColor, gridPixelMap, CanvasOverlay } from './overlay.js';
 import { DemProvider } from '../data/demProvider.js';
 import { profilePoints, analyzeDamProfile } from '../core/damProfile.js';
-import { findDamSegment, tributarySummary, flowAcross, streamName } from '../core/riverNet.js';
+import { findDamSegment, tributarySummary, downstreamOf, stationsOn, nearestSegment, flowAcross, streamName } from '../core/riverNet.js';
 import { loadNet, geomsInBBox, geomsOf } from '../data/riverData.js';
 import { refineFlood, fineBed, shorelines, waterMesh, shoreBand, damSide } from '../core/shoreline.js';
 import { waveMap, waveSurface, waveBuffers } from '../core/waveSurface.js';
@@ -321,7 +321,7 @@ function resetAll() {
   hoverMk.remove();
   for (const p of S.probes) map.removeLayer(p.mk);
   S.probes = [];
-  Object.assign(S, { res: null, level: null, resCells: null, sharp: null, fine: null, existing: null, flow: null, ws: null, analogs: null, trib: null, tribSel: null, tribByTok: null, dambreak: null });
+  Object.assign(S, { res: null, level: null, resCells: null, sharp: null, fine: null, existing: null, flow: null, ws: null, analogs: null, trib: null, tribSel: null, tribByTok: null, runoff: null, dambreak: null });
   stopPlayback(); V3.back = null; V3.playT = null; V3.dcache = []; V3.maps = new Map(); V3.surf = null; V3.pool = null; V3.cut = null; S.cursor = null; flood = null;
   V2.D = null;
   if (store.get().v3.open) close3D();
@@ -331,7 +331,7 @@ function resetAll() {
     ws: null, wsError: null, analogs: [], fill: null, fillBusy: false, trib: null, tribSel: null,
     breakState: 'idle', breakInfo: null, breakT: null, outflow: null, legend: null, shown: null, probeHtml: probeHint, nProbes: 0,
     player: { visible: false, t0: 0, t1: 0, t: 0, playing: false },
-    params: { ...s.params, area: '', mzp: '', station: 0, view: 'hmax' },
+    params: { ...s.params, area: '', mzp: '', station: -1, view: 'hmax' },
   }));
 }
 const current = () => { const r = S.runId; return () => r === S.runId; };
@@ -1450,11 +1450,6 @@ async function setupFilling() {
     const A = siteArea(ws);
     S.ws = ws;
     set((s) => ({ ws: ws ? { chp: ws.chp, tok: ws.tok, area: A } : { none: true }, params: { ...s.params, area: A ? A.est.toFixed(1) : s.params.area } }));
-    const st = await loadStations();
-    if (!ok()) return;
-    S.analogs = pickAnalogStations(st, { lon, lat, area: +P().area || 50, stream: ws?.tok });
-    await publishAnalogs(new Set());
-    updateMzpFromStation();
   } catch (e) { if (ok()) set({ wsError: () => tr('Hydrologická data nejsou k dispozici: ', 'Hydrological data are not available: ') + e.message }); }
   if (!ok()) return;
   analyzeTributaries().catch((e) => { if (ok()) set({ trib: { error: () => tr('Říční síť není k dispozici: ', 'The river network is not available: ') + e.message } }); });
@@ -1479,29 +1474,33 @@ function resetClimate() {
   set((s) => ({ params: { ...s.params, rain: S.clim.rainMm, evap: S.clim.evapMm } }));
   updateFillEstimate();
 }
-async function publishAnalogs(inBasinIds) {
-  const idx = await dailyAvailable();
-  set({ analogs: (S.analogs ?? []).map((s) => ({ id: s.id, nazev: s.nazev, tok: s.tok, plocha: s.plocha, distKm: s.distKm, qa: s.qa, inBasin: inBasinIds.has(s.id), daily: !idx || idx.has(s.id) })) });
+/** Vybraná stanice na toku nádrže, nebo null = průtok ze součtu toků. */
+const flowStation = () => S.analogs?.[+P().station] ?? null;
+/** Qa a M-denní průtoky v profilu hráze: ze stanice na toku, jinak ze součtu toků nad hrází. */
+function siteFlow() {
+  const s = flowStation(), area = +P().area;
+  if (!(area > 0)) return null;
+  return s ? transferCharacteristics(s, area) : S.runoff > 0 ? streamCharacteristics(S.runoff, area) : null;
 }
 /** Po změně stanice nebo plochy: MZP (Q355) a orientační doba plnění z průměru. */
 function updateMzpFromStation() {
-  const s = S.analogs?.[+P().station];
-  if (!s) return;
-  const ch = transferCharacteristics(s, +P().area);
-  set((st) => ({ params: { ...st.params, mzp: mzp(ch.mdenni).toFixed(3) } }));
+  const ch = siteFlow();
+  if (!ch) return;
+  const q = mzp(ch.mdenni);
+  set((st) => ({ params: { ...st.params, mzp: q.toFixed(q < 0.01 ? 5 : 3) } }));
   if (S.trib) publishTrib();
   updateFillEstimate();
 }
 /** Vodní bilance z průměrů; výsledek simulace zůstane jen pro stejné vstupy. */
 function updateFillEstimate() {
-  const s = S.analogs?.[+P().station], p = P();
-  if (!s || !S.res) return;
-  const ch = transferCharacteristics(s, +p.area), key = [s.id, S.level, +p.area, +p.mzp, climateMm('rain'), climateMm('evap')].join();
+  const s = flowStation(), p = P(), ch = siteFlow();
+  if (!ch || !S.res) return;
+  const key = [s?.id ?? 'toky', S.level, +p.area, +p.mzp, climateMm('rain'), climateMm('evap')].join();
   const balance = waterBalance({ curve: S.res.curve, level: S.level, qa: ch.qa, release: +p.mzp, basin: +p.area * 1e6, rainMm: climateMm('rain'), evapMm: climateMm('evap') });
-  set((st) => ({ fill: { ...(st.fill?.key === key ? st.fill : {}), key, qaStation: s.qa, qaSite: ch.qa, q355: ch.mdenni['355'], balance, level: S.level } }));
+  set((st) => ({ fill: { ...(st.fill?.key === key ? st.fill : {}), key, qaStation: s?.qa ?? null, qaSite: ch.qa, q355: ch.mdenni['355'], balance, level: S.level } }));
 }
 async function simulateFill() {
-  const s = S.analogs?.[+P().station];
+  const s = flowStation();
   if (!s) return;
   status(() => tr(`Načítám denní průtoky stanice ${s.nazev}…`, `Loading daily flows of station ${s.nazev}…`), 'busy');
   set({ fillBusy: true });
@@ -1509,7 +1508,7 @@ async function simulateFill() {
   try {
     const series = await loadDaily(s.id);
     if (!ok()) return;
-    if (S.analogs?.[+P().station] !== s) return set({ fillBusy: false }); // mezitím se vybrala jiná stanice
+    if (flowStation() !== s) return set({ fillBusy: false }); // mezitím se vybrala jiná stanice
     const r = S.res, V = atLevel(r.curve, S.level).volume;
     const areaOf = (v) => { let q = 0; while (q < r.curve.volume.length - 1 && r.curve.volume[q] < v) q++; return r.curve.area[q]; };
     updateFillEstimate();
@@ -1538,8 +1537,12 @@ async function analyzeTributaries() {
   const near = await geomsInBBox([Math.min(...xs) - 500, Math.min(...ys) - 500, Math.max(...xs) + 500, Math.max(...ys) + 500]);
   if (!ok()) return;
   const ds = findDamSegment(net, near, S.damLine, r.footXY);
-  if (!ds) { set({ trib: { error: () => tr('Pod hrází není v síti DIBAVOD žádný vodní tok (do 300 m od paty).', 'There is no DIBAVOD stream below the dam (within 300 m of the toe).') } }); return; }
+  const seg = ds?.seg ?? nearestSegment(net, r.footXY);
+  S.runoff = seg >= 0 && net.upArea[seg] > 0 ? net.upQ[seg] / net.upArea[seg] : null; // [m³/s na km²]
+  if (!ds) { updateMzpFromStation(); set({ trib: { error: () => tr('Pod hrází není v síti DIBAVOD žádný vodní tok (do 300 m od paty).', 'There is no DIBAVOD stream below the dam (within 300 m of the toe).') } }); return; }
   const sum = tributarySummary(net, ds.seg);
+  const local = isLocalStream(S.ws, sum.total, net.tokName[sum.main]);
+  if (local || !(+P().area > 0)) set((s) => ({ params: { ...s.params, area: sum.total.toFixed(sum.total < 10 ? 2 : 1) }, ws: local ? { ...s.ws, stream: sum.total } : s.ws }));
   let minOrder = 1;
   const cnt = new Int32Array(16);
   for (const i of sum.upstream) cnt[net.strahler[i]]++;
@@ -1551,6 +1554,7 @@ async function analyzeTributaries() {
   drawTributaries();
   await findBasinStations();
   if (!ok()) return;
+  updateMzpFromStation();
   publishTrib();
   if (store.get().v3.open) set3DOverlays();
 }
@@ -1599,28 +1603,14 @@ function selectTok(t, zoom = true) {
   }
 }
 async function findBasinStations() {
-  const { net, sum, geoms } = S.trib, ok = current();
-  const st = await loadStations();
+  const { net, sum, geoms, ds } = S.trib, ok = current();
+  const site = +P().area || sum.total;
+  const down = downstreamOf(net, ds.seg, sum.total * MAX_AREA_RATIO);
+  const [raw, idx, downGeoms] = await Promise.all([loadStations(), dailyAvailable(), geomsOf(net, down)]);
   if (!ok()) return;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const i of sum.upstream) { x0 = Math.min(x0, net.mx[i]); x1 = Math.max(x1, net.mx[i]); y0 = Math.min(y0, net.my[i]); y1 = Math.max(y1, net.my[i]); }
-  const norm = (s) => (s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
-  const out = [];
-  for (const s of st) {
-    const [x, y] = toJtsk(s.lon, s.lat);
-    if (x < x0 - 600 || x > x1 + 600 || y < y0 - 600 || y > y1 + 600) continue;
-    let best = null, bd = Infinity;
-    for (const i of sum.upstream) {
-      if (Math.abs(net.mx[i] - x) > 3000 || Math.abs(net.my[i] - y) > 3000) continue;
-      const pts = geoms.get(i);
-      let d = Math.hypot(net.mx[i] - x, net.my[i] - y);
-      if (pts) for (const p of pts) d = Math.min(d, Math.hypot(p[0] - x, p[1] - y));
-      const same = norm(net.tokName[net.tok[i]]).startsWith(norm(s.tok).split(' ')[0]);
-      const score = d - (same ? 400 : 0);
-      if (score < bd) { bd = score; best = { i, d, same }; }
-    }
-    if (best && (best.d < 250 || (best.same && best.d < 600))) out.push({ ...s, seg: best.i, upArea: net.upArea[best.i] });
-  }
+  const st = raw.map((s) => { const [x, y] = toJtsk(s.lon, s.lat); return { ...s, x, y }; });
+  const out = stationsOn(net, st, sum.upstream, geoms), ids = new Set(out.map((s) => s.id));
+  const below = stationsOn(net, st, down, downGeoms).filter((s) => !ids.has(s.id));
   out.sort((a, b) => b.plocha - a.plocha);
   S.trib.stations = out;
   for (const s of out) {
@@ -1629,26 +1619,22 @@ async function findBasinStations() {
       .addTo(S.tribLayer);
   }
   const [lon, lat] = toWgs(...S.res.footXY);
-  const site = +P().area || sum.total;
-  const inBasin = out.filter((s) => s.qa).slice(0, 4).map((s) => ({ ...s, distKm: distKm(lon, lat, s.lon, s.lat), ratio: site / s.plocha }));
-  if (S.analogs && inBasin.length) {
-    S.analogs = [...inBasin, ...S.analogs.filter((a) => !inBasin.some((s) => s.id === a.id))];
-    set((s) => ({ params: { ...s.params, station: 0 } }));
-    await publishAnalogs(new Set(out.map((o) => o.id)));
-    updateMzpFromStation();
-  }
+  const daily = (id) => !idx || idx.has(id);
+  S.analogs = usableStations([...out, ...below], site, daily);
+  set((s) => ({
+    params: { ...s.params, station: S.analogs.length ? 0 : -1 },
+    analogs: S.analogs.map((a) => ({ id: a.id, nazev: a.nazev, tok: a.tok, plocha: a.plocha, distKm: distKm(lon, lat, a.lon, a.lat), below: !ids.has(a.id), daily: daily(a.id) })),
+  }));
 }
-/** Souhrn přítoků pro rozhraní (strom toků, stanice, specifický odtok analogové stanice). */
+/** Souhrn přítoků pro rozhraní (strom toků s Qa a vodoměrné stanice). */
 function publishTrib() {
   const { sum, ds, stations = [], minOrder } = S.trib;
-  const s = S.analogs?.[+P().station];
-  const qs = s?.qa && s.plocha ? s.qa / s.plocha : null;
   const toks = [...sum.toks.values()];
   set({
     trib: {
       sum, main: sum.toks.get(sum.main).name, crossing: ds.crossing, dist: ds.dist, total: sum.total,
-      wsArea: S.ws ? siteArea(S.ws).est : null, count: sum.toks.size, named: toks.filter((e) => e.name).length,
-      totalLen: toks.reduce((a, e) => a + e.length, 0), qs, qsStation: s?.nazev, minOrder,
+      wsArea: S.ws && !store.get().ws?.stream ? siteArea(S.ws).est : null, count: sum.toks.size, named: toks.filter((e) => e.name).length,
+      totalLen: toks.reduce((a, e) => a + e.length, 0), minOrder,
       stations: stations.map((st) => ({ id: st.id, nazev: st.nazev, tok: st.tok, plocha: st.plocha, qa: st.qa })),
     },
   });

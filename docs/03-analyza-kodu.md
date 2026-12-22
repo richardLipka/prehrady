@@ -1,6 +1,6 @@
 # Analýza kódu – výkon a kvalita (rozbor z 20. 12. 2026)
 
-**Stav 22. 12. 2026:** asi 14 000 řádků JavaScriptu včetně nástrojů a testů, 132 jednotkových testů.
+**Stav 22. 12. 2026:** asi 14 000 řádků JavaScriptu včetně nástrojů a testů, 136 jednotkových testů.
 Vyřešené položky mají ✅. Otevřené zůstávají hlavně plynulejší posun hladiny (P2, P3), kopírování výsledku
 z workeru (P4) a testy rozhraní (Q4). Text níže popisuje stav v době rozboru.
 
@@ -37,7 +37,7 @@ a hlavním vláknem, a `main.js` (1 200 řádků), který drží veškerý stav 
 | Q1 | ✅ *vyřešeno (`resetAll`, `S.runId`)* – **Souběh asynchronních úloh**: `setupFilling` / `analyzeTributaries` po `await` nekontrolují, zda mezitím nevznikla nová nádrž; výsledky pak mohou patřit ke staré hrázi. Zostření okraje a 3D už pořadová čísla (`seq`) mají. | chybný seznam přítoků / stanic po rychlé změně | jednotný „token výpočtu“ (`S.runId`) kontrolovaný po každém `await` |
 | Q2 | ✅ *vyřešeno (React, v mapě `esc()`)* – `innerHTML` s texty z externích dat (názvy toků, stanic, nádrží, obcí z RÚIAN) – 29 míst | nízké (otevřená státní data), ale formálně XSS | funkce `esc()` pro všechny vkládané řetězce, nebo `textContent` |
 | Q3 | ✅ *vyřešeno přechodem na React: `engine.js` + `store.js` + komponenty `ui/`* – `main.js` 1 200 řádků: globální objekt `S` s ~40 vlastnostmi, UI i logika dohromady | těžko se testuje a mění, skryté závislosti (např. `refreshProbes` obnovuje i 3D) | rozdělit na moduly: `reservoirView`, `filling`, `tributaries`, `dambreak`, `player`, `probe`, `view3dCtl`; stav jako malé objekty se změnovými událostmi |
-| Q4 | *částečně (132 testů, i úplnost překladu a mezipaměť; rozhraní a worker dál bez testů)* – testy pokrývají jen `src/core` (18 testů); UI, worker a datové vrstvy bez testů; validační skripty běží proti živým službám | regresní chyby v UI (např. přepsání vrstev, přehrávač) | Playwright smoke test (načíst Pastviny, zátopa, protržení, přehrávání); u datových vrstev testy s uloženými odpověďmi |
+| Q4 | *částečně (136 testů, i úplnost překladu a mezipaměť; rozhraní a worker dál bez testů)* – testy pokrývají jen `src/core` (18 testů); UI, worker a datové vrstvy bez testů; validační skripty běží proti živým službám | regresní chyby v UI (např. přepsání vrstev, přehrávač) | Playwright smoke test (načíst Pastviny, zátopa, protržení, přehrávání); u datových vrstev testy s uloženými odpověďmi |
 | Q5 | tiché polykání chyb (`catch {}` v `existingDam.js`, `hydro.js`) | ztráta diagnostiky | aspoň `console.warn` + upozornění do výsledku (u ZABAGED už je) |
 | Q6 | magická čísla v UI (limity buněk 9e6, 700 vrcholů, 400 MB, prahy 0,05 m) roztroušená | ladění a konzistence | soubor `config.js` |
 | Q7 | ✅ *repozitář na GitHubu, testy a zveřejnění po každém pushi (`pages.yml`); linter dál chybí* – žádný linter/formatter; **repozitář nemá ani jeden commit** | ztráta práce, nekonzistentní styl | první commit, ESLint + Prettier, GitHub Actions s `npm test` a buildem |

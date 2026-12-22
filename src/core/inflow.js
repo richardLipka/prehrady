@@ -1,8 +1,8 @@
 // Přítok do nádrže a doba plnění.
 //
-// Profil hráze obvykle není vodoměrnou stanicí, proto se průtoky přenášejí metodou
-// hydrologické analogie: Q_profil = Q_stanice · (A_profil / A_stanice)
-// (stejný specifický odtok q = Q/A; vhodné pro poměr ploch cca 0.5–2 a podobné povodí).
+// Měří-li tok nádrže vodoměrná stanice (v povodí nebo pod hrází), průtoky se přenesou poměrem
+// ploch: Q_profil = Q_stanice · (A_profil / A_stanice). Jinak se Qa sečte z odtoku toků nad
+// hrází (riverNet.js, addRunoff); stanice z cizího povodí se nepoužije.
 // Doba plnění se simuluje bilancí po dnech:
 //   dV/dt = Q_přítok(t)·(1 − A/A_povodí) − Q_odtok(t) + (P − E)·A,
 // kde Q_odtok je minimální zůstatkový průtok (MZP), A plocha hladiny, P déšť a E výpar.
@@ -18,23 +18,27 @@ export function distKm(lon1, lat1, lon2, lat2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
+/** Stanice smí mít povodí nejvýš tolikrát větší nebo menší než nádrž, jinak její průtoky nic neříkají. */
+export const MAX_AREA_RATIO = 3;
 /**
- * Výběr analogové stanice: blízko, podobná plocha povodí, ideálně stejný tok.
- * @param {object[]} stations položky ze stanice.json
- * @param {{lon:number,lat:number,area:number,stream?:string}} site
+ * Stanice použitelné pro nádrž, nejpodobnější povodí první. Stanice s denní řadou mají přednost.
+ * @param {object[]} stations stanice, které měří tok nádrže: v jejím povodí nebo na témže toku pod hrází
+ * @param {number} area plocha povodí nádrže [km²]
+ * @param {(id:string)=>boolean} [daily] má stanice denní řadu?
  */
-export function pickAnalogStations(stations, site, n = 5) {
-  const norm = (s) => (s ?? '').toLowerCase().trim();
-  return stations
-    .filter((s) => s.qa && s.plocha > 0)
-    .map((s) => {
-      const d = distKm(site.lon, site.lat, s.lon, s.lat);
-      const areaPen = Math.abs(Math.log(s.plocha / site.area));
-      const same = site.stream && norm(s.tok) === norm(site.stream);
-      return { ...s, distKm: d, ratio: site.area / s.plocha, score: areaPen * 1.5 + d / 40 - (same ? 0.8 : 0) };
-    })
-    .sort((a, b) => a.score - b.score)
-    .slice(0, n);
+export function usableStations(stations, area, daily = () => true) {
+  const far = (s) => Math.abs(Math.log(s.plocha / area));
+  return stations.filter((s) => s.qa > 0 && s.plocha > 0 && far(s) <= Math.log(MAX_AREA_RATIO))
+    .sort((a, b) => (daily(b.id) - daily(a.id)) || far(a) - far(b));
+}
+
+/**
+ * Průtoky v profilu ze součtu toků nad ním, když na toku žádná stanice není. Qa je z vodních útvarů ČHMÚ;
+ * Q330 a Q355 v nich nejsou, proto se berou obvyklým podílem z Qa (medián 588 stanic ČHMÚ).
+ */
+export function streamCharacteristics(runoff, siteArea) {
+  const qa = runoff * siteArea;
+  return { qa, mdenni: { 330: 0.235 * qa, 355: 0.156 * qa } };
 }
 
 /** Převod charakteristik stanice na profil hráze (lineárně plochou povodí). */

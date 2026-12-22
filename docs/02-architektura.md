@@ -11,7 +11,7 @@ stahuje **jen okolí řešené hráze**, a to po pevných dlaždicích, které l
 | budovy, obce, části obcí, toky, hráze | ČÚZK RÚIAN / ZABAGED REST (CORS) | `query` podle obálky zátopy, GeoJSON, stránkování po 2000 | jen zasažená oblast |
 | rozvodnice povodí (ČHMÚ) | `public/data/povodi/<tx>_<ty>.json` | dlaždice 20 × 20 km (EPSG:32633), zjednodušeno DP 15 m, celkem 27 MB / 273 souborů; načte se 1 dlaždice | ~100 kB |
 | vodoměrné stanice | `public/data/stanice.json` | celé (830 stanic, Qa, M-denní průtoky) | 250 kB |
-| denní průtoky | `public/data/prutoky/<stanice>.json` | jen vybraná analogová stanice (1991–2025) | ~100 kB |
+| denní průtoky | `public/data/prutoky/<stanice>.json` | jen vybraná stanice (1991–2025) | ~100 kB |
 | srážky, teploty, výpar | `public/data/klima.json` | měsíční normály stanic ČHMÚ, celé | 90 kB |
 | existující nádrže | `public/data/nadrze.json` | celé (141 nádrží) | 60 kB |
 
@@ -57,7 +57,7 @@ prehrady/
 │  │  ├─ reservoir.js         ★ zátopa (minimax priority-flood), čára H–A–V, přeliv, geometrie hráze
 │  │  ├─ autoReservoir.js     adaptivní zvětšování oblasti a volba rozlišení
 │  │  ├─ impacts.js           zasažené budovy, obyvatelé, plocha v obcích
-│  │  ├─ inflow.js            analogová stanice, MZP, vodní bilance, simulace plnění
+│  │  ├─ inflow.js            výběr stanice na toku, MZP, vodní bilance, simulace plnění
 │  │  ├─ climate.js           průměrné srážky a výpar v místě ze stanic ČHMÚ
 │  │  ├─ breach.js            Froehlich 2008, regresní Qmax, hydrogram průlomu (Fread)
 │  │  ├─ inertial.js          2D local-inertial model (LISFLOOD-FP), obálky v, h·v, kulminace
@@ -107,6 +107,7 @@ prehrady/
 ├─ tools/
 │  ├─ download_data.sh        stažení zdrojových dat
 │  ├─ prepare_data.py         raw → public/data (nádrže, stanice, povodí, denní průtoky)
+│  ├─ prepare-odtok.mjs       Qa vodních útvarů ČHMÚ → odtok po úsecích říční sítě
 │  ├─ prepare_klima.py        normály srážek a teplot a výpar stanic ČHMÚ → public/data/klima.json
 │  ├─ analyze.mjs             analýza lokality z příkazové řádky (stejné jádro)
 │  ├─ validate-reservoirs.mjs validace zátopy na existujících nádržích (DIBAVOD A05)
@@ -127,6 +128,7 @@ prehrady/
 | soubor | obsah | velikost |
 |---|---|---|
 | `sit.bin` | po úsecích typovaná pole: `next` (index po proudu), `tok`, délka, vlastní plocha povodí, střed (5514) | 6 MB |
+| `odtok.bin` | specifický odtok úseků z Qa vodních útvarů ČHMÚ a bodové odběry a převody (`tools/prepare-odtok.mjs`) | 0,5 MB |
 | `toky.json` | 118 tis. toků: TOK_ID, název, recipient | 2,7 MB |
 | `<tx>_<ty>.json` | geometrie úseků v dlaždicích 10 × 10 km (Douglas–Peucker 5 m, delta-kódované celé metry) | 884 dlaždic, celkem 17 MB |
 
@@ -362,7 +364,7 @@ se obnoví (`applyScenario`), viz docs/05.
 4. Dopady: obálka zátopy → RÚIAN budovy + obce → vzorkování hloubek ve footprintu; silnice,
    železnice, mosty a tunely ZABAGED → délka pod hladinou. Po změně hladiny panel upozorní, pro
    kterou hladinu výsledek platí.
-5. Plnění: povodí ČHMÚ v bodě paty → plocha → analogové stanice; srážky a výpar v místě → průměrná bilance
+5. Plnění: povodí ČHMÚ v bodě paty → plocha; síť DIBAVOD → stanice na toku nádrže, jinak Qa ze součtu toků; srážky a výpar v místě → průměrná bilance
    (naplní se, nebo se ustálí na nižší hladině); denní řada → simulace. Výsledek simulace platí jen pro vstupy, ze kterých vznikl;
    paralelně síť DIBAVOD → úsek pod hrází → přítoky, stanice v povodí → mapa a strom toků.
 6. Protržení: worker sestaví 2D úlohu na hrubší mřížce (10–40 m, u velkého dosahu i 80 m) pro

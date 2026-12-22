@@ -15,8 +15,10 @@ import { atLevel, depthAt } from '../src/core/reservoir.js';
 import { toJtsk, toWgs } from '../src/core/crs.js';
 import { floodedBuildings, estimatePeople, areaByMunicipality, summarizeBuildings } from '../src/core/impacts.js';
 import { buildingUse } from '../src/core/codeLists.js';
-import { setDataLoader, loadStations, loadClimate, watershedAt, siteArea, loadDaily } from '../src/data/hydro.js';
-import { pickAnalogStations, transferCharacteristics, mzp, waterBalance, fillingStatistics } from '../src/core/inflow.js';
+import { setDataLoader, loadStations, loadClimate, watershedAt, siteArea, isLocalStream, loadDaily } from '../src/data/hydro.js';
+import { loadNet, geomsInBBox, geomsOf, setRiverLoader } from '../src/data/riverData.js';
+import { findDamSegment, nearestSegment, upstreamOf, downstreamOf, stationsOn } from '../src/core/riverNet.js';
+import { usableStations, streamCharacteristics, transferCharacteristics, MAX_AREA_RATIO, mzp, waterBalance, fillingStatistics } from '../src/core/inflow.js';
 import { climateAt } from '../src/core/climate.js';
 import { setupDamBreak } from '../src/core/damBreak.js';
 import { cachedFetchBytes } from './nodeFetch.mjs';
@@ -30,6 +32,7 @@ const damType = { val: 'fill', zed: 'gravity', klenba: 'arch' }[args.typ ?? 'val
 if (!damType) throw new Error('--typ: val, zed nebo klenba');
 
 setDataLoader(async (url) => JSON.parse(await readFile(new URL('../public' + url, import.meta.url), 'utf-8')));
+setRiverLoader(async (url, kind) => { const b = await readFile(new URL('../public' + url, import.meta.url)); return kind === 'bin' ? b.buffer.slice(b.byteOffset, b.byteOffset + b.length) : JSON.parse(b); });
 const dem = new DemProvider({ fetchBytes: cachedFetchBytes, maxTilesInMemory: 96 });
 const fmt = (v, d = 0) => v.toLocaleString('cs-CZ', { maximumFractionDigits: d, minimumFractionDigits: d });
 
@@ -104,17 +107,24 @@ const A = siteArea(ws);
 if (A) {
   console.log(`\nPovodí (ČHMÚ, ${ws.chp}, ${ws.tok}): plocha k profilu ~${fmt(A.est, 1)} km² (${fmt(A.min, 1)}–${fmt(A.max, 1)})`);
   const st = await loadStations();
-  const an = pickAnalogStations(st, { lon, lat, area: A.est, stream: args.tok });
-  const s0 = an[0];
-  const ch = transferCharacteristics(s0, A.est);
+  const net = await loadNet(), xs = r.damLine.map((p) => p[0]), ys = r.damLine.map((p) => p[1]);
+  const ds = findDamSegment(net, await geomsInBBox([Math.min(...xs) - 500, Math.min(...ys) - 500, Math.max(...xs) + 500, Math.max(...ys) + 500]), r.damLine, r.footXY);
+  const seg = ds?.seg ?? nearestSegment(net, r.footXY);
+  if (ds && isLocalStream(ws, net.upArea[seg], net.tokName[net.tok[seg]])) { A.est = net.upArea[seg]; console.log(`Hráz leží na menším toku uvnitř povodí, platí jeho plocha ${fmt(A.est, 2)} km²`); }
+  // stanice jen na toku nádrže: v jejím povodí nebo pod hrází
+  const segs = ds ? [...upstreamOf(net, seg), ...downstreamOf(net, seg, net.upArea[seg] * MAX_AREA_RATIO)] : [];
+  const onStream = stationsOn(net, st.map((s) => { const [x, y] = toJtsk(s.lon, s.lat); return { ...s, x, y }; }), segs, await geomsOf(net, segs));
+  const s0 = usableStations(onStream, A.est)[0];
+  const ch = s0 ? transferCharacteristics(s0, A.est) : streamCharacteristics(net.upQ[seg] / net.upArea[seg], A.est);
   const qmzp = mzp(ch.mdenni);
-  console.log(`Analogová stanice: ${s0.nazev} (${s0.tok}), A = ${fmt(s0.plocha, 1)} km², Qa = ${s0.qa} m³/s, vzdálenost ${fmt(s0.distKm, 1)} km`);
-  console.log(`Přenesený Qa v profilu: ${fmt(ch.qa, 3)} m³/s, MZP ≈ ${fmt(qmzp, 3)} m³/s`);
+  console.log(s0 ? `Stanice na toku: ${s0.nazev} (${s0.tok}), A = ${fmt(s0.plocha, 1)} km², Qa = ${s0.qa} m³/s` : 'Tok neměří žádná vhodná stanice, Qa je součet odtoku toků nad hrází (vodní útvary ČHMÚ)');
+  console.log(`Součet toků nad hrází: Qa ${fmt(net.upQ[seg] / net.upArea[seg] * A.est, 3)} m³/s`);
+  console.log(`Qa v profilu: ${fmt(ch.qa, 3)} m³/s, MZP ≈ ${fmt(qmzp, 3)} m³/s`);
   const c = climateAt(await loadClimate(), { lon, lat, alt: level }), basin = A.est * 1e6;
   const b = waterBalance({ curve: r.curve, level, qa: ch.qa, release: qmzp, basin, rainMm: c.rainMm, evapMm: c.evapMm });
   console.log(`Srážky ${fmt(c.rainMm)} mm/rok, výpar z hladiny ${fmt(c.evapMm)} mm/rok; na plnění zbývá ${fmt(b.net * 1000, 1)} l/s`);
   console.log(b.fills ? `Doba plnění z průměru: ${fmt(b.days)} dní` : `V průměru se nenaplní; ustálí se na ${b.level == null ? 'dně' : `${fmt(b.level, 1)} m n. m.`}`);
-  try {
+  if (s0) try {
     const series = await loadDaily(s0.id);
     const areaOf = (V) => { const { h, volume, area } = r.curve; let q = 0; while (q < volume.length - 1 && volume[q] < V) q++; return area[q]; };
     const fs = fillingStatistics({ series, scale: ch.ratio, target: at.volume, areaOf, release: qmzp, rain: c.rain, evap: c.evap, basin });

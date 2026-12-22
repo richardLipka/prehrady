@@ -452,19 +452,20 @@ export function FillPanel() {
   const busy = useApp((s) => s.fillBusy);
   const clim = useApp((s) => s.clim);
   const rain = useApp((s) => s.params.rain), evap = useApp((s) => s.params.evap);
+  const trib = useApp((s) => s.trib);
   const st = analogs[+station];
   const edited = clim && (+rain !== clim.rain || +evap !== clim.evap);
   return (
     <>
       {wsError ? <Warn>{say(wsError)}</Warn> : !ws ? <p className="hint"><Spinner /> {tr('Hledám povodí a vodoměrné stanice…', 'Looking up the basin and gauging stations…')}</p>
         : ws.none ? <p className="hint">{tr('Profil leží mimo připravená povodí ČHMÚ – zadejte plochu povodí ručně.', 'The profile lies outside the prepared ČHMÚ basins – enter the catchment area manually.')}</p>
-          : <p className="hint">{tr('Povodí ČHMÚ', 'ČHMÚ basin')} <b>{ws.chp}</b> ({ws.tok ?? '–'}): {tr('plocha k profilu', 'area at the profile')} ≈ <b>{fmt(ws.area.est, 1)} km²</b> ({fmt(ws.area.min, 1)}–{fmt(ws.area.max, 1)}).</p>}
+          : <p className="hint">{tr('Povodí ČHMÚ', 'ČHMÚ basin')} <b>{ws.chp}</b> ({ws.tok ?? '–'}): {ws.stream ? tr(`hráz leží na menším toku uvnitř tohoto povodí, platí jeho vlastní plocha ${fmt(ws.stream, 1)} km² ze sítě toků.`, `the dam lies on a smaller stream inside this basin, so its own area of ${fmt(ws.stream, 1)} km² from the stream network applies.`) : <>{tr('plocha k profilu', 'area at the profile')} ≈ <b>{fmt(ws.area.est, 1)} km²</b> ({fmt(ws.area.min, 1)}–{fmt(ws.area.max, 1)}).</>}</p>}
       <Tributaries />
       <h3>{tr('Plnění nádrže', 'Reservoir filling')}</h3>
       <div className="grid2 first-wide">
-        <Field k="station" label={tr('Analogová stanice ČHMÚ', 'ČHMÚ analogue station')} onChange={engine.stationChanged} help={tr('Průtoky se přenesou poměrem ploch povodí. ★ = stanice přímo v povodí nádrže', 'Flows are transferred by the ratio of catchment areas. ★ = station inside the reservoir basin')}>
-          {!analogs.length && <option value="0">…</option>}
-          {analogs.map((s, i) => <option key={s.id} value={i}>{s.inBasin ? '★ ' : ''}{s.nazev} ({s.tok}), {fmt(s.plocha, 0)} km², {fmt(s.distKm, 0)} km{s.daily ? '' : tr(' – bez denní řady', ' – no daily series')}</option>)}
+        <Field k="station" label={tr('Odkud vzít průtok', 'Source of the inflow')} onChange={engine.stationChanged} help={tr('Nabízejí se jen stanice, které měří tok nádrže: v jejím povodí nebo pod hrází. Jejich průtoky se přenesou poměrem ploch povodí.', 'Only stations gauging the reservoir stream are offered: in its basin or below the dam. Their flows are transferred by the ratio of catchment areas.')}>
+          <option value="-1">{tr('Součet toků nad hrází (průměr ČHMÚ)', 'Sum of the streams above the dam (ČHMÚ mean)')}</option>
+          {analogs.map((s, i) => <option key={s.id} value={i}>{s.below ? tr('pod hrází: ', 'below the dam: ') : ''}{s.nazev} ({s.tok}), {fmt(s.plocha, 0)} km², {fmt(s.distKm, 0)} km{s.daily ? '' : tr(' – bez denní řady', ' – no daily series')}</option>)}
         </Field>
         <Field k="area" label={tr('Plocha povodí v profilu [km²]', 'Catchment area at the profile [km²]')} type="number" step="0.1" onChange={engine.areaChanged} />
         <Field k="mzp" label={tr('MZP – odtok při plnění [m³/s]', 'Min. residual flow during filling [m³/s]')} type="number" step="0.001" onChange={engine.mzpChanged} help={tr('Minimální zůstatkový průtok pod hrází; výchozí hodnota z Q355', 'Minimum residual flow below the dam; default from Q355')} />
@@ -481,14 +482,19 @@ export function FillPanel() {
       )}
       {fill && (
         <Stats rows={[
-          [tr('Qa stanice / v profilu', 'Qa station / at the profile'), `${fmt(fill.qaStation, 3)} / ${fmt(fill.qaSite, 3)} m³/s`],
-          [tr('Q355 v profilu', 'Q355 at the profile'), `${fmt(fill.q355, 3)} m³/s`],
+          fill.qaStation != null
+            ? [tr('Qa stanice / v profilu', 'Qa station / at the profile'), `${fmt(fill.qaStation, 3)} / ${fmt(fill.qaSite, 3)} m³/s`]
+            : [tr('Qa v profilu (součet toků)', 'Qa at the profile (sum of streams)'), `${fmt(fill.qaSite, 3)} m³/s`],
+          [fill.qaStation != null ? tr('Q355 v profilu', 'Q355 at the profile') : tr('Q355 v profilu (obvyklý podíl z Qa)', 'Q355 at the profile (typical share of Qa)'), `${fmt(fill.q355, 3)} m³/s`],
         ]} />
       )}
       {fill?.balance && <WaterBalance b={fill.balance} />}
       <button className="primary" onClick={engine.simulateFill} disabled={!st || busy || st.daily === false}>
         {busy ? <><Spinner /> {tr('Simuluji…', 'Simulating…')}</> : tr('Simulovat plnění z denní řady ČHMÚ', 'Simulate filling from the ČHMÚ daily series')}
       </button>
+      {!st && fill && trib && !trib.loading && <p className="hint center">{analogs.length
+        ? tr('Simulace potřebuje denní průtoky – vyberte nahoře stanici.', 'The simulation needs daily flows – pick a station above.')
+        : tr('Tok nádrže neměří žádná vhodná stanice ČHMÚ, denní průtoky proto chybí. Výpočet vychází z průměrného průtoku.', 'No suitable ČHMÚ station gauges the reservoir stream, so daily flows are missing. The calculation uses the mean flow.')}</p>}
       {st && st.daily === false && <p className="hint center">{tr('Pro tuto stanici není denní řada k dispozici – zvolte jinou.', 'No daily series is available for this station – pick another one.')}</p>}
       {fill?.stats && (
         <>
@@ -512,15 +518,15 @@ function Tributaries() {
   if (!t) return null;
   if (t.loading) return <p className="hint"><Spinner /> {say(t.loading)}</p>;
   if (t.error) return <p className="hint">{say(t.error)}</p>;
-  const { sum, qs } = t, main = streamName(t.main);
-  const ctx = { sum, qs, sel, minA: Math.max(0.5, sum.total * 0.003) };
+  const { sum } = t, main = streamName(t.main);
+  const ctx = { sum, sel, minA: Math.max(0.5, sum.total * 0.003) };
   return (
     <>
       <h3>{tr('Vodní toky v povodí nádrže', 'Streams in the reservoir basin')}</h3>
       <p className="hint">
         {tr('Hráz přehrazuje tok', 'The dam crosses the stream')} <b>{main}</b>{t.crossing ? (main.endsWith('.') ? '' : '.') : tr(` (osa síť nekříží, nejbližší úsek ${fmt(t.dist)} m).`, ` (the axis does not cross the network, nearest reach ${fmt(t.dist)} m).`)}{' '}
         {tr('Povodí podle DIBAVOD', 'DIBAVOD basin')} <b>{fmt(t.total, 1)} km²</b>{t.wsArea ? ` (ČHMÚ ${fmt(t.wsArea, 1)} km²)` : ''}, {tr(`${t.count} toků (${t.named} pojmenovaných), ${fmt(t.totalLen / 1000, 0)} km koryt.`, `${t.count} streams (${t.named} named), ${fmt(t.totalLen / 1000, 0)} km of channels.`)}
-        {qs ? tr(` Průtoky přítoků ze specifického odtoku stanice ${t.qsStation} (${fmt(qs * 1000, 1)} l/s/km²).`, ` Tributary flows from the specific runoff of station ${t.qsStation} (${fmt(qs * 1000, 1)} l/s/km²).`) : ''}
+        {tr(` Qa přítoků je součet odtoku z vodních útvarů ČHMÚ (průměr ${fmt(sum.qa / sum.total * 1000, 1)} l/s/km²).`, ` Tributary Qa is the summed runoff of ČHMÚ water bodies (mean ${fmt(sum.qa / sum.total * 1000, 1)} l/s/km²).`)}
         {t.minOrder > 1 ? tr(` V mapě jen toky od ${t.minOrder}. řádu (Strahler).`, ` The map shows only streams of order ${t.minOrder} and higher (Strahler).`) : ''}
       </p>
       <div className="trib">
@@ -532,19 +538,19 @@ function Tributaries() {
           <summary>{tr('Vodoměrné stanice v povodí', 'Gauging stations in the basin')} ({t.stations.length})</summary>
           <Stats rows={t.stations.map((s) => [`${s.nazev} (${s.tok})`, `${fmt(s.plocha, 1)} km²${s.qa ? ` · Qa ${fmt(s.qa, 3)} m³/s` : ''}`])} />
         </details>
-      ) : <p className="hint">{tr('V povodí není vodoměrná stanice ČHMÚ – průtoky se přenášejí z analogového povodí.', 'There is no ČHMÚ gauging station in the basin – flows are transferred from an analogue basin.')}</p>}
+      ) : <p className="hint">{tr('V povodí není vodoměrná stanice ČHMÚ.', 'There is no ČHMÚ gauging station in the basin.')}</p>}
     </>
   );
 }
 
 function TribRow({ e, c }) {
-  const { sum, qs, sel } = c;
+  const { sum, sel } = c;
   return (
     <span className={`t-row${e.tok === sum.main ? ' t-main' : ''}${sel === e.tok ? ' sel' : ''}`}>
       <span><i className="sw" style={{ background: tribColor(e, sum) }} />{streamName(e.name)}</span>
       <span>{fmt(e.length / 1000, 1)}</span><span>{fmt(e.area, 1)}</span>
       <span>{fmt(100 * e.area / sum.total, e.area / sum.total < 0.1 ? 1 : 0)}</span>
-      <span>{qs ? fmt(qs * e.area, e.area * qs < 1 ? 3 : 2) : '–'}</span>
+      <span>{fmt(e.qa, e.qa < 1 ? 3 : 2)}</span>
     </span>
   );
 }

@@ -50,17 +50,38 @@ Postup (`src/core/riverNet.js`):
 3. plocha povodí po úsecích: plocha povodí IV. řádu (A07) rozdělená mezi jeho úseky podle
    délky a sečtená proti proudu – u Opavy nad Novými Heřminovy 239,1 km² proti 233,4 km² ČHMÚ;
 4. strom přítoků (tok → kam ústí) s délkou v povodí, plochou v ústí, podílem na celku a
-   odhadem Qa ze specifického odtoku zvolené stanice; Strahlerův řád pro šířku čar;
+   Qa z odtoku vodních útvarů (viz níže); Strahlerův řád pro šířku čar;
 5. vodoměrné stanice ČHMÚ ležící na tocích povodí (do 250 m, při shodě jména toku 600 m) –
-   nabídnou se jako nejlepší analog pro plnění.
+   nabídnou se pro plnění.
 Plocha z A07 pokrývá jen území ČR; u toků přitékajících ze zahraničí je třeba vzít plochu ČHMÚ.
 
 **Odhad průtoku v profilu hráze.** Profil obvykle není stanicí. Standardní postup (ČSN 75 1400,
-hydrologická analogie):
+hydrologická analogie) se používá jen se stanicí, která tok nádrže opravdu měří:
 1. plocha povodí k profilu `A` z rozvodnic ČHMÚ („4. řád plus“: `asum − a + f·a`);
-2. analogová stanice na stejném/podobném toku s poměrem ploch ~0,5–2;
+2. stanice v povodí nádrže nebo na témže toku pod hrází, plocha povodí nejvýš 3× větší nebo menší
+   (nejbližší stanice na cizím toku se nepoužije);
 3. přenos Qa, M-denních průtoků i celé denní řady přes specifický odtok `q = Q/A`;
-4. kontrola proti `vodni_utvary_Qa_1991-2020_tekouci.json` (Qa na konci vodního útvaru).
+4. když taková stanice není, Qa je **součet odtoku toků nad hrází** a simulace z denní řady se nenabízí.
+
+**Odtok toků** (`tools/prepare-odtok.mjs` → `public/data/toky/odtok.bin`): ČHMÚ udává Qa a plochu povodí pro
+1 044 vodních útvarů (`vodni_utvary_Qa_1991-2020_tekouci.json`), 1 020 z nich jde přiřadit k rozvodnicím. Rozdíl proti
+útvarům výš po toku dá odtok z vlastního území útvaru a ten dostanou všechny jeho úseky v síti DIBAVOD.
+Ve 42 útvarech rozdíl nevychází jako přirozený odtok (0,8–45 l/s/km²), třeba kvůli odběrům a převodům vody;
+tam platí průměr celého povodí útvaru omezený na tyto meze a zbytek se odečte nebo přičte bodově. Součet proti proudu pak dává Qa každého přítoku i profilu hráze.
+
+| Porovnání s měřeným Qa 525 stanic | medián odchylky | 90 % do |
+|---|---|---|
+| součet toků | 4 % | 42 % |
+| součet toků, povodí do 50 km² | 19 % | 97 % |
+| dřívější nejbližší podobná stanice | 18 % | 115 % |
+
+Porovnání není zcela nezávislé, ČHMÚ odvozuje Qa útvarů i z těchto stanic. U 38 nádrží bez vhodné stanice se součet
+liší od Qa uvedeného u nádrže v mediánu o 30 %. Největší chyby jsou u náhonů a potoků s převodem vody.
+Q330 a Q355 útvary nemají; bez stanice se odhadují jako 23,5 % a 15,6 % Qa (medián 588 stanic, mezi toky
+se liší i několikanásobně), proto jde MZP přepsat.
+
+**Plocha povodí malého toku:** rozvodnice ČHMÚ dávají plochu pro řeku, která dílčím povodím protéká. Leží-li
+hráz na potoku, jehož celé povodí je uvnitř, bere se plocha ze sítě toků.
 
 **Minimální zůstatkový průtok** (MZP) při plnění: nařízení vlády č. 401/2015 Sb. – podle Q355
 (Q330, (Q330+Q355)/2, Q340, (Q340+Q355)/2).
@@ -195,7 +216,7 @@ hladiny: kóty A05, hladina při skenování, maximum a střed rozsahu:
 
 ### 4.2 Plnění nádrže
 
-Denní bilance `dV/dt = Q_přítok·(1 − A/A_profil) − Q_odtok + (P − E)·A`, přítok = denní řada analogové stanice
+Denní bilance `dV/dt = Q_přítok·(1 − A/A_profil) − Q_odtok + (P − E)·A`, přítok = denní řada stanice na toku
 ×(A_profil/A_stanice), odtok = MZP, A = plocha hladiny, P a E = srážky a výpar z hladiny po měsících (oddíl 2).
 Člen `A/A_profil` odečítá odtok z půdy, která je teď pod hladinou: přenesený přítok ho obsahuje, a bez toho
 by se déšť na hladině počítal dvakrát.

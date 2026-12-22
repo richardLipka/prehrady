@@ -57,6 +57,17 @@ export function siteArea(ws, fraction = 0.5) {
   return { est: up + fraction * ws.a, min: up, max: ws.asum };
 }
 
+/**
+ * Leží celé povodí toku uvnitř dílčího povodí ČHMÚ? Pak plocha z rozvodnic patří větší řece, do které
+ * potok ústí, a platí plocha ze sítě toků. Hlavní tok dílčího povodí (třeba s povodím v zahraničí,
+ * které síť DIBAVOD nezná) se pozná podle jména.
+ * @param {{a:number,asum:number,tok?:string}} ws @param {number} total plocha ze sítě toků [km²] @param {string} name jméno toku
+ */
+export function isLocalStream(ws, total, name) {
+  if (!ws || !(total > 0) || total > ws.a * 1.05) return false;
+  return ws.asum <= ws.a * 1.01 || !name || (ws.tok ?? '').toLowerCase().trim() !== name.toLowerCase().trim();
+}
+
 let dailyIndexP;
 /** Množina stanic s předpřipravenou denní řadou (public/data/prutoky/index.json), nebo null. */
 export function dailyAvailable() {

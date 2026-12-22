@@ -27,8 +27,9 @@ English (CZ/EN switch in the header or `?lang=en`); the documentation in `docs/`
    a železnice s délkou pod vodou (mosty nad hladinou a tunely se nepočítají) a plocha v obcích.
    Budovy se stahují jen pro dlaždice 1 × 1 km zasažené vodou (souběžně, s časovým limitem
    a průběhem), takže výpočet zvládne i údolí s městem (tisíce budov).
-3. **Plnění:** plocha povodí z rozvodnic ČHMÚ, analogová vodoměrná stanice, denní průtoky
-   1991–2025 (u zrušených stanic posledních 35 let měření) → rozdělení doby naplnění s ohledem na minimální zůstatkový průtok, déšť a výpar.
+3. **Plnění:** plocha povodí z rozvodnic ČHMÚ, průtoky stanice, která tok nádrže opravdu měří
+   (v povodí nebo pod hrází), denní řada 1991–2025 (u zrušených stanic posledních 35 let měření) → rozdělení doby naplnění s ohledem na minimální zůstatkový průtok, déšť a výpar.
+   Když tok žádná stanice neměří, Qa je součet odtoku toků nad hrází z vodních útvarů ČHMÚ.
    Průměrné srážky a výpar v místě se předvyplní z měření ČHMÚ a dají se přepsat; průměrná bilance řekne,
    zda se nádrž naplní, nebo na jaké hladině se ustálí.
 4. **Protržení hráze:** parametry průlomu (Froehlich 2008), regresní kulminace a 2D model
@@ -68,6 +69,7 @@ Předpřipravená data v `public/data` jsou součástí projektu. K jejich obnov
 bash tools/download_data.sh
 pip install -r requirements.txt
 python tools/prepare_data.py nadrze stanice povodi toky daily
+node tools/prepare-odtok.mjs    # průměrný odtok toků z Qa vodních útvarů ČHMÚ
 python tools/prepare_klima.py   # průměrné srážky, teploty a výpar stanic ČHMÚ (stáhne si asi 2 300 souborů, 270 MB)
 node tools/prepare-nadrze.mjs   # ZABAGED hráze a vodní plochy existujících nádrží
 node tools/prepare-nadrze.mjs --doplnit   # rozšíření o toky a oblasti, které výpočet opravdu potřebuje

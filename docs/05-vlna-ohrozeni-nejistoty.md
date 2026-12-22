@@ -193,13 +193,16 @@ Stav se zapisuje do části adresy za `#`. Příklady:
 
 ```
 #n=414004&r2=40&km=8&hrs=1&p=50.0907,16.5876&sim=1           existující nádrž (id A05)
-#d=49.81,13.10;49.812,13.104&h=20&lvl=412.5&sim=1            nakreslená hráz (lat,lon)
+#d=49.81,13.10;49.812,13.104&h=20&dt=arch&lvl=412.5&sim=1    nakreslená hráz (lat,lon)
 ```
 
-Parametry: `n` nádrž, `d` body osy hráze, `h` výška hráze, `fb` rezerva, `r` rozlišení
+Parametry: `n` nádrž, `d` body osy hráze, `dt` typ nové hráze (`fill` sypaná, `gravity` betonová
+zeď, `arch` klenba), `h` výška hráze, `fb` rezerva, `r` rozlišení
 zátopy, `sd` strana, `m` režim průlomu, `r2` síť 2D modelu, `km` dosah od hráze,
 `hrs` délka simulace, `lvl` hladina, `p` připnuté body, `sim=1` spustit protržení,
-`v` výřez mapy. Uložení a načtení JSON obsahuje totéž a navíc úplný odkaz.
+`v` výřez mapy. Obvyklé hodnoty se do odkazu nepíší a co v něm chybí,
+má obvyklou hodnotu; režim průlomu se přitom řídí typem hráze. Uložení a načtení JSON obsahuje
+totéž a navíc úplný odkaz.
 
 ## Zdroje
 

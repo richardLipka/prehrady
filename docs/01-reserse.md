@@ -453,6 +453,92 @@ vlny, tedy přesně výstupy této aplikace (zde jen orientačně).
 
 Dávkové ověření všech 141 nádrží, výklad údajů A05, odvodnitelné dno podle osy toku a zbývající anomálie popisuje [06-davkove-zpracovani-nadrzi.md](06-davkove-zpracovani-nadrzi.md).
 
+### 4.6 Těleso nové hráze: tloušťka u paty, objem a hmotnost
+
+U nakreslené hráze se volí jeden ze tří typů: sypaný val, přímá betonová zeď (tížná hráz), nebo
+betonová klenba, tedy skořepina vyklenutá proti vodě. Rozměry plynou z největší výšky nad terénem
+`H` a z rozpětí `L` (vzdálenost míst, kde koruna vybíhá do svahů). Je to předběžný návrh, který
+ukazuje velikost stavby, **ne statické posouzení**. Výpočet je v `src/core/damBody.js`.
+
+| | sypaný val | betonová zeď | betonová klenba |
+|---|---|---|---|
+| založení pod terénem | 0 | nejvýš 7 m a nejvýš 0,4·H | jako zeď |
+| koruna | 1,65·∛(H + 1,5), aspoň 3 m | 0,14·y, v mezích 4–8 m | 0,01·(y + 1,2·L), aspoň 4 m |
+| návodní líc | 1 : 3 | svislý | svislý |
+| vzdušní líc | 1 : 2,25 | 1 : 0,8 | šikmý podle tloušťky u paty |
+| **tloušťka u paty** | koruna + 5,25·H | 0,8·y | γ·y·r/σ, nejvýš 0,8·y |
+| objemová hmotnost | 2,0 t/m³ | 2,4 t/m³ | 2,4 t/m³ |
+| údolí 100 m široké, 25 m hluboké, dno 30 m | u paty 136 m; 95 tis. m³; 191 tis. t | 25,6 m; 24 tis. m³; 58 tis. t | 4,5 m; 10 tis. m³; 24 tis. t |
+
+`y` je výška nad základovou spárou. Sklony valu platí do výšky 30 m (zemní hráz) a k 60 m plynule
+přecházejí na 1 : 1,75 na obou stranách (kamenitá hráz).
+
+**Sypaný val.** Pro malé nádrže se podle zeminy doporučuje návodní líc 1 : 3,0–3,7 a vzdušní
+1 : 2,0–2,2 (ČSN 75 2410; David). Vzorec pro korunu se uvádí pro hráze nad 30 m (Anupoju), českým
+hrázím ale odpovídá v celém rozsahu výšek (tabulka níže). Vzorec H/5 + 3 pro nízké hráze by dal
+korunu o 1,7 m širší, než mají.
+
+**Betonová zeď** drží vlastní tíhou. Trojúhelníkový řez s vodou po korunu potřebuje u paty tloušťku
+(Al-Shadeedi a Hamdi 2017)
+
+    b = y / √(S − C)          aby u návodní paty nevznikl tah,
+    b = y / (μ·(S − C))       aby voda hráz neposunula,
+
+kde `S` = 2,4 je hustota betonu vůči vodě, `C` součinitel vztlaku a `μ` součinitel tření. Pro
+y = 30 m, C = 1 a μ = 0,75 vychází 25,4 a 28,6 m, tedy 0,85 a 0,95 výšky. Drenáž základu vztlak
+snižuje a vzdušní líce se v praxi navrhují ve sklonu 0,7–0,8 m na metr výšky; model bere 0,8.
+
+**Klenba** přenáší tlak vody do boků údolí. Tloušťka plyne z rovnováhy prstence pod tlakem
+(„kotlový vzorec“, AAiT): `t = γ·y·r/σ`, kde `r` je poloměr oblouku a `σ` dovolené namáhání
+betonu. Učební příklady počítají s 5 MPa. Model bere 3,5 MPa, protože tak vychází jediná česká
+klenba: Vrchlice (r = 66,5 m, y = 40,8 m) má podle vzorce 7,6 m, ve skutečnosti 7,85 m. Tloušťka
+koruny je podle USBR (Abraham 2007).
+- Půdorysem osy je parabola se vzepětím `L/4`: ve vrcholu má poloměr `L/2` a do svahů se opírá pod
+  úhlem 45°. Parabolické oblouky se u klenbových hrází používají (Pourbakhshian et al. 2016).
+- Klenba se hodí do údolí nejvýš pětkrát širšího, než je výška hráze, a u paty má být tenčí než 0,6
+  výšky (definice ICOLD, Varghese et al. 2014). Jinak aplikace upozorní, že údolí je moc široké.
+
+**Objem a hmotnost.** Podél osy (u klenby vyklenuté) se v každém kroku vezme výška koruny nad
+terénem `h` a plocha řezu; objem je jejich součet, hmotnost objem krát objemová hmotnost:
+
+    A = koruna·y + (sklon₁ + sklon₂)·(y − n)²/2,   y = h + založení,  n = výška svislé části pod korunou
+
+**Ověření na skutečných hrázích** (`node tools/verify-dam-body.mjs`). V DMR 5G jsou podél os ze
+ZABAGED změřené koruny a vzdušní líce; návodní líc je pod vodou. Mediány:
+
+| hráze | počet | koruna DMR / model | vzdušní líc 1 : x DMR (střední polovina) / model |
+|---|---|---|---|
+| sypané do 20 m | 26 | 4,7 / 4,2 m | 2,28 (1,89–2,53) / 2,25 |
+| sypané 20–40 m | 15 | 4,3 / 5,1 m | 2,24 (1,84–2,41) / 2,25 |
+| sypané nad 40 m | 11 | 6,8 / 6,2 m | 1,97 (1,79–2,26) / 1,89 |
+| betonové a zděné | 32 | 6,0 / 4,7 m | 0,84 (0,70–1,15) / 0,80 |
+
+Hráze se zveřejněnými rozměry (Povodí Labe, Wikipedie):
+
+| hráz | typ | šířka v patě model / skutečná | objem model / skutečný |
+|---|---|---|---|
+| Vrchlice | klenba | 7,3 / 7,85 m | 33 / 33 tis. m³ (0 %) |
+| Orlík | tížná | – | 972 / 1 000 tis. m³ (−3 %) |
+| Mšeno | tížná | – | 39 / 43 tis. m³ (−9 %) |
+| Kružberk | tížná | – | 83 / 93 tis. m³ (−11 %) |
+| Pařížov | tížná | – | 28 / 35 tis. m³ (−19 %) |
+| Bedřichov | tížná | – | 24 / 42 tis. m³ (−43 %) |
+| Vranov | tížná | 43,2 / 41 m | – |
+| Šance | sypaná | 234 / 195 m | 1 466 / 1 340 tis. m³ (+9 %) |
+| Rozkoš | sypaná | – | 190 / 258 tis. m³ (−26 %) |
+| Slezská Harta | sypaná | 234 / 285 m | 1 836 / 2 528 tis. m³ (−27 %) |
+
+Objem je tedy odhad na desítky procent. Model nezná místní poměry: Rozkoš je založená 7,4 m pod
+terénem, Slezská Harta má pozvolnější a Šance strmější líce. U Bedřichova je osa v ZABAGED (282 m)
+kratší než koruna (340 m).
+
+**Vliv na zátopu a protržení.** Nádrž sahá k ose hráze: u betonu k návodnímu líci, u valu ke středu
+koruny. Vodu, kterou vytlačí návodní polovina valu, panel nádrže uvádí zvlášť (když je to přes
+0,5 % objemu). Klenba se vyklenutím posune do nádrže, zátopa se pro ni proto počítá s vyklenutou
+osou. V 2D modelu je nová hráz jako dosud řada buněk osy zvednutých na korunu a průlom se otevírá
+v nich; tvar tělesa vlnu neovlivní. Podle typu se jen nabídne obvyklé porušení: val přelitím, beton
+naráz.
+
 ## 5. Literatura
 
 Seznam se generuje ze `src/web/refs.js` (`node tools/gen-literatura.mjs`); stejný seznam ukazuje aplikace v dialogu „O aplikaci → Literatura“.
@@ -475,6 +561,17 @@ Seznam se generuje ze `src/web/refs.js` (`node tools/gen-literatura.mjs`); stejn
 - Messager M. L., Lehner B., Grill G., Nedeva I., Schmitt O. (2016): *Estimating the volume and age of water stored in global lakes using a geo-statistical approach*. Nature Communications 7, 13603. [doi:10.1038/ncomms13603](https://doi.org/10.1038/ncomms13603)
 - Lehner B. et al. (2011): *High-resolution mapping of the world’s reservoirs and dams for sustainable river-flow management*. Frontiers in Ecology and the Environment 9(9), 494–502. [doi:10.1890/100125](https://doi.org/10.1890/100125)
 - Hollister J. W., Milstead W. B., Urrutia M. A. (2011): *Predicting maximum lake depth from surrounding topography*. PLoS ONE 6(9), e25764. [doi:10.1371/journal.pone.0025764](https://doi.org/10.1371/journal.pone.0025764)
+
+### Těleso hráze
+
+- Al-Shadeedi M. B., Hamdi E. J. (2017): *Stability evaluation of small concrete gravity dams*. Journal of Engineering and Sustainable Development 21(5), 15–38. <https://jeasd.uomustansiriyah.edu.iq/index.php/jeasd/article/download/517/409>
+- AAiT: *Concrete dams (lecture notes, chapter 3)*. Addis Ababa Institute of Technology. <https://aaitcivil.wordpress.com/wp-content/uploads/2013/06/chapter-3_2.pdf>
+- Abraham S. (2007): *Finite element method in the context of arch dams – a critical study*. disertace, University of Calicut. <https://scholar.uoc.ac.in/server/api/core/bitstreams/c6ae55cc-cbed-4f42-bf60-3e474acfda12/content>
+- Varghese B., Saju A., John S. (2014): *Finite element analysis of arch dam*. International Journal of Research in Engineering and Technology 3(7), 180–193. [doi:10.15623/ijret.2014.0307032](https://doi.org/10.15623/ijret.2014.0307032)
+- Pourbakhshian S., Ghaemian M., Joghataie A. (2016): *Shape optimization of concrete arch dams considering stage construction*. Scientia Iranica 23(1), 21–35. [doi:10.24200/sci.2016.2094](https://doi.org/10.24200/sci.2016.2094)
+- Anupoju S.: *Design of earthfill dam components*. The Constructor. <https://theconstructor.org/water-resources/design-earthfill-dam-components/2301/>
+- David V.: *Hráze malých vodních nádrží*. přednáška, ČVUT v Praze, Fakulta stavební. <https://storm.fsv.cvut.cz/data/files/p%C5%99edm%C4%9Bty/RSDT/Predn_VD_02_Hraze.pdf>
+- Povodí Labe: *Vodní dílo Vrchlice*. informační list. <http://www.pla.cz/planet/public/vodnidila/prehrada_vrchlice.pdf>
 
 ### Průlom hráze
 

@@ -8,9 +8,12 @@ v adrese); dokumentace v `docs/` je česky.
 in the Czech Republic, built on open data (ČÚZK, ČHMÚ, DIBAVOD). The interface is available in Czech and
 English (CZ/EN switch in the header or `?lang=en`); the documentation in `docs/` is in Czech.*
 
-1. **Nakreslíte osu hráze** do mapy a zadáte výšku → aplikace stáhne digitální model reliéfu
+1. **Nakreslíte osu hráze** do mapy, zvolíte typ (sypaný val, betonová zeď, betonová klenba)
+   a výšku → aplikace stáhne digitální model reliéfu
    ČÚZK (DMR 4G/5G) jen pro okolí a spočte **zátopu, hladinu, objem a čáru zatopených ploch
    a objemů**, upozorní na obtékání hráze nebo přeliv sedlem.
+   Navrhne i **těleso hráze**: tloušťku u paty, objem a hmotnost stavby, půdorys v mapě a model
+   ve 3D. Jde o předběžný návrh podle základních vzorců ověřený na českých hrázích, ne o statický posudek.
    U **existujících nádrží** (141 z DIBAVOD A05) se dno pod hladinou dopočte jako syntetická
    batymetrie: údaje A05 s fyzikální kontrolou výkladu prostorů, dno nejhlubší v ose toku
    ZABAGED a bez uzavřených prohlubní, parametry z dávkového zpracování.
@@ -76,10 +79,12 @@ moduly ani načítání dat. Podrobnosti: [docs/04-provoz-bez-serveru.md](docs/0
 
 ```powershell
 node tools/analyze.mjs --obec "Nové Heřminovy" --tok Opava --vyska 25 --pulka 1100 --protrzeni --hodin 2
+node tools/analyze.mjs --obec "Nové Heřminovy" --tok Opava --vyska 25 --pulka 1100 --typ zed   # val, zed, klenba
 npm run validate   # srovnání s oficiálními parametry existujících nádrží
 node tools/existing-dams.mjs Pastviny Seč   # syntetické dno existujících nádrží vs. DIBAVOD
 node tools/batch-reservoirs.mjs             # dávkové zpracování všech nádrží → public/data/nadrze-tvar.json
 node tools/verify-level.mjs                 # nezávislé ověření hladiny, objemu a odtoku průlomem u všech nádrží
+node tools/verify-dam-body.mjs              # model tělesa hráze proti rozměrům skutečných hrází
 ```
 
 ## Upozornění

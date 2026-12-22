@@ -63,6 +63,8 @@ prehrady/
 │  │  ├─ hazard.js            třídy ohrožení AIDR 7-3, intenzita IP, průběh v bodě
 │  │  ├─ lineTracker.js       přerušení silnic a železnic (> 0,3 m)
 │  │  ├─ damBreak.js          sestavení 2D úlohy: nádrž + hráz + průlom (u existující celým tělesem)
+│  │  ├─ damBody.js           těleso nové hráze: příčný řez, osa klenby, objem a hmotnost (docs/01, 4.6)
+│  │  ├─ damShape.js          tvar tělesa v terénu: půdorys do mapy a síť pro 3D i s průlomem
 │  │  ├─ valley.js            kde hráz přetíná údolí (střed průlomu, nejhlubší místo dna), odvodnění terénu
 │  │  ├─ damProfile.js        profil terénu pod osou hráze, kontrola tvaru (lomy, zavázání)
 │  │  ├─ riverNet.js          říční síť: úsek pod hrází, povodí proti proudu, strom přítoků
@@ -103,6 +105,7 @@ prehrady/
 │  ├─ prepare_data.py         raw → public/data (nádrže, stanice, povodí, denní průtoky)
 │  ├─ analyze.mjs             analýza lokality z příkazové řádky (stejné jádro)
 │  ├─ validate-reservoirs.mjs validace zátopy na existujících nádržích (DIBAVOD A05)
+│  ├─ verify-dam-body.mjs   model tělesa hráze proti skutečným hrázím v DMR 5G (docs/01, 4.6)
 │  ├─ verify-level.mjs      nezávislé ověření hladiny, objemu a odtoku průlomem (docs/06, kap. 7)
 │  ├─ existing-dams.mjs     validace syntetického dna existujících nádrží
 │  ├─ batch-reservoirs.mjs  dávkové zpracování všech nádrží → public/data/nadrze-tvar.json
@@ -130,11 +133,11 @@ se kreslí jen toky od takového Strahlerova řádu, aby v mapě bylo nejvýš 4
 ## 3D pohled
 
 Tlačítko „3D“ v mapě vezme aktuální výřez (nejvýš 30 × 30 km) a rozlišení DMR zvolí tak,
-aby síť měla nejvýš ~700 × 700 vrcholů (2–40 m). Podklad (ZTM nebo ortofoto) se stáhne
+aby síť měla nejvýš ~500 tis. vrcholů (2–40 m). Podklad (ZTM nebo ortofoto) se stáhne
 z ArcGIS `MapServer/export` ČÚZK **přímo v S-JTSK** se stejnou obálkou jako mřížka DMR,
 takže textura sedí bez přepočtu. Převýšení je jen měřítko osy z celé scény – posuvník
-nic nepřepočítává. U existující nádrže se do terénu vloží syntetické dno. Přítoky a hráz se
-kreslí nad terén. three.js (~140 kB gzip) se načítá dynamickým importem až při prvním otevření.
+nic nepřepočítává. U existující nádrže se do terénu vloží syntetické dno. Přítoky a osa
+existující hráze se kreslí nad terén. three.js (~140 kB gzip) se načítá dynamickým importem až při prvním otevření.
 
 **Klidná hladina** (`updatePool`, `setPool`) má tutéž břehovou čáru jako mapa. Zdroj je
 nejjemnější mřížka, kterou aplikace má: DMR 5G 2 m načtený pro ostrý okraj, síť zátopy, nebo
@@ -147,6 +150,21 @@ terén 3D.
   přebírá z hrubého terénu. Strop je 800 tis. trojúhelníků.
 - Hloubku ukazuje textura (nejvýš 2048 px), ne barvy vrcholů.
 - Celý přepočet při změně hladiny trvá ~90 ms (Klíčava, 2 m), u celého Orlíku ~130 ms.
+
+**Těleso nové hráze** (`damParts`, `damMesh` v `damShape.js`, `setDam`). Příčný řez se vede podél osy
+po 3 m a v každé stanici líce klesají, dokud nenarazí na terén; tam je pata. Síť je uzavřená
+a zasahuje pod terén: beton k základové spáře, násyp 1,5 m.
+- V ostrém lomu osy se řez otáčí na místě po 10°. Na vnější straně vznikne kužel, na vnitřní se
+  tělesa obou úseků překryjí.
+- Povrch mají na starosti textury v měřítku: tráva, štěrková cesta, kámen, beton s bloky po 15 m
+  a pracovními spárami po 2 m.
+- Při protržení se v tělese otevírá průlom. Je to tentýž lichoběžník jako v 2D modelu
+  (`breachBottom`) v čase přehrávače.
+- Stejné stanice dávají půdorys pro mapu (`damOutline`).
+- Existující hráz má těleso v DMR, ve 3D je proto vyznačená jen její osa a průlom v ní vidět není.
+- Tlačítko „Na hráz“ postaví kameru na vzdušní stranu. Když je načtený jiný nebo hrubší výřez,
+  stáhne nejdřív okolí hráze v síti 2 m, u dlouhých hrází 5 m.
+- Po novém výpočtu zátopy se otevřený 3D pohled obnoví se stejnou kamerou.
 
 **Přehrávání vlny.** Hlavní vlákno ukládá každý snímek simulace řídce (indexy mokrých buněk
 + hloubka v cm jako Uint16; Pastviny 1 h po 30 s = 121 snímků, 3,2 MB; strop 400 MB, pak se
